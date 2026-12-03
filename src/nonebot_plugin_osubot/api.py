@@ -1724,4 +1724,5 @@ async def _get_recommend_uncached(uid, mode, target: str | None = "mixed", *, fi
         recommendations=recommendations,
         sections=sections,
         applied_filters=data.get("applied_request") or request,
+        empty_reason=data.get("empty_reason"),
     )

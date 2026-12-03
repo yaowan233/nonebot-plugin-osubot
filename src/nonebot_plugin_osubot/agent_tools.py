@@ -1872,8 +1872,9 @@ def build_osu_agent_tools(ctx: AgentToolContext) -> AgentToolBundle:
                     {
                         "status": "empty",
                         "applied_filters": recommend_data.applied_filters,
-                        "message": "这次没有找到符合条件的谱面，任务已结束。要不要调整筛选条件再试？",
-                        "next_action": "ask_user",
+                        "message": recommend_data.empty_message
+                        or "这次没有找到符合条件的谱面，任务已结束。要不要调整筛选条件再试？",
+                        "next_action": "finish" if recommend_data.empty_message else "ask_user",
                     },
                     ensure_ascii=False,
                 )
