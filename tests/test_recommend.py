@@ -192,6 +192,55 @@ async def test_recommend_empty_list(app: App):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("mode", "reason", "filters", "message"),
+    [
+        (
+            2,
+            "insufficient_reference_players",
+            {},
+            "能和你的 CTB 最佳成绩匹配、又有历史成绩可供参考的玩家太少，暂时无法推荐谱面。",
+        ),
+        (2, "no_supported_peer_maps", {}, "找到了和你有共同 BP 的玩家，但他们的历史成绩还不足以支持这次谱面推荐。"),
+        (1, "insufficient_comparable_scores", {}, "太鼓 推荐需要至少 5 条可比较的最佳成绩，目前可用的记录还不够。"),
+        (
+            3,
+            "insufficient_key_history",
+            {"key_counts": [7]},
+            "本次 Mania 7K 推荐缺少同键数的可比成绩，暂时无法判断适合你的谱面。",
+        ),
+        (
+            3,
+            "no_recommendation_from_peer_maps",
+            {"key_count": 4},
+            "找到了可供参考的玩家成绩，但在这些谱面里，暂时没有选出适合本次 Mania 4K 推荐的图。",
+        ),
+        (0, "insufficient_bp_opportunity", {}, "已评估的候选谱面都没有达到本次推荐所需的上分条件。"),
+        (0, "unknown_reason", {}, "暂时没有找到符合条件的推荐谱面，可以换一种推荐目标后再试。"),
+    ],
+)
+async def test_recommend_empty_reason(app: App, mode, reason, filters, message):
+    from nonebot_plugin_osubot.matcher.recommend import recommend
+
+    session = make_mock_session()
+    session.scalar.return_value = make_mock_user(osu_id=31127143, osu_mode=mode)
+    event = fake_group_message_event_v11(message=Message("/推荐"))
+    response = Response(200, json={"items": [], "empty_reason": reason, "applied_request": filters})
+    with (
+        patch_session(UTILS_MODULE, session),
+        patch("nonebot_plugin_osubot.api._request_recommend", return_value=response),
+    ):
+        async with app.test_matcher(recommend) as ctx:
+            bot = ctx.create_bot(base=Bot, adapter=nonebot.get_adapter(OnebotV11Adapter))
+            ctx.receive_event(bot, event)
+            ctx.should_call_send(
+                event,
+                text_msg(event, message),
+                result={"message_id": 1},
+            )
+
+
+@pytest.mark.asyncio
 async def test_recommend_detail_response(app: App):
     """/推荐 API 返回 detail（不在模型中）→ 回复暂无推荐"""
     try:
