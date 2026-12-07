@@ -140,7 +140,9 @@ def test_info_and_score_history_use_the_unified_mod_strip():
     )
     assert long_height == _height == 72
     assert long_row.count('data-role="star-pill"') == 1
-    assert "★ 5.00" in long_row and "★ 4.00" not in long_row and "含模组" not in long_row
+    assert "★ 5.00" in long_row
+    assert "★ 4.00" not in long_row
+    assert "含模组" not in long_row
 
     history_svg = _row(
         {
@@ -185,7 +187,8 @@ async def test_profile_uses_custom_background_before_remote_cover(tmp_path, monk
     custom.unlink()
     official = await module._profile_background(player, "osu")
     fetch.assert_awaited_once()
-    assert personal.startswith("data:image/jpeg;") and official.startswith("data:image/jpeg;")
+    assert personal.startswith("data:image/jpeg;")
+    assert official.startswith("data:image/jpeg;")
     assert personal != official
     player.cover = SimpleNamespace(url="https://example.test/active-preset.jpg")
     await module._profile_background(player, "osu")
@@ -233,7 +236,8 @@ def test_info_svg_renders_badges_grades_and_trend_on_the_shared_stage():
     assert svg.count('width="70" height="34"') == 5
     assert 'data-role="delta"' in svg
     assert "近4天全球排名" in svg
-    assert ">#5</text>" in svg and ">#3</text>" in svg
+    assert ">#5</text>" in svg
+    assert ">#3</text>" in svg
     assert all(label not in labels for label in ("账号年龄", "日均游玩", "平均单次", "命中准确率"))
     assert all(
         label in labels
@@ -296,10 +300,12 @@ def test_badge_date_follows_its_caption_within_a_shared_row(count, date_step):
     for node in nodes:
         columns.setdefault(node.get("x"), []).append(float(node.get("y")))
     short, long = columns.values()
-    assert len(short) == 2 and len(long) > 2
+    assert len(short) == 2
+    assert len(long) > 2
     assert short[-1] - short[-2] == pytest.approx(date_step)
     assert long[-1] - long[-2] == pytest.approx(date_step)
-    assert short[0] > long[0] and short[-1] < long[-1]
+    assert short[0] > long[0]
+    assert short[-1] < long[-1]
     assert short[0] + short[-1] == pytest.approx(long[0] + long[-1])
 
 
