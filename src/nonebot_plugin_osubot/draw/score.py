@@ -15,13 +15,12 @@ from ..schema.user import UnifiedUser
 from ..schema import Beatmap
 from ..server import ServerFeature
 from ..beatmap_stats_moder import with_mods
-from ..pp import cal_pp, get_if_pp_ss_pp, get_pp_components, get_osu_calculator, without_relax_mods
+from ..pp import cal_pp, get_osu_calculator, without_relax_mods
 from ..schema.score import Mod, UnifiedScore, NewStatistics
 from ..score_query import map_score_to_unified
 from ..api import get_map_scores, get_server, get_user_info_data, get_user_scores, osu_api
 from ..file import map_path, ensure_osu_file, user_cache_path, team_cache_path, get_projectimg
 from .utils import (
-    is_close,
     calc_songlen,
     open_user_icon,
     filter_scores_with_regex,
@@ -206,7 +205,6 @@ async def draw_score_pic(score_info: UnifiedScore, info: UnifiedUser, map_json, 
         if has_nc:
             score_info.mods = [m for m in score_info.mods if m.acronym != "DT"]
     mapinfo = Beatmap(**map_json)
-    original_mapinfo = mapinfo.model_copy(deep=True)
     mapinfo = with_mods(mapinfo, score_info, score_info.mods)
     # mania 转谱的键位数沿用原绘图逻辑计算。
     if score_info.ruleset_id == 3 and mapinfo.mode == "osu":
@@ -225,47 +223,28 @@ async def draw_score_pic(score_info: UnifiedScore, info: UnifiedUser, map_json, 
         else:
             temp_accuracy += 1
             mapinfo.cs = max(4.0, min(temp_accuracy, 7.0))
-        original_mapinfo.cs = mapinfo.cs
     path = map_path / str(mapinfo.beatmapset_id)
     path.mkdir(parents=True, exist_ok=True)
     # pp
     osu = path / f"{mapinfo.id}.osu"
     pp_info = cal_pp(score_info, str(osu.absolute()), source)
-    if_pp, ss_pp = get_if_pp_ss_pp(score_info, str(osu.absolute()), source)
-    # 成绩的 PP 优先使用 API 返回值（ppysb/g0v0 按服务器算法计算，含 RX/AP 等特殊模式）
-    server = get_server(source)
-    display_pp = (
-        score_info.pp if server.supports(ServerFeature.SERVER_REPORTED_PP) and score_info.pp is not None else pp_info.pp
-    )
-    # 星级优先用 API 的 difficulty_rating（RX/AP 等模式下本地算法可能算出 0），
-    # 依次从 score.beatmap / 完整谱面 map_json 取官方值，本地重算仅作兜底。
+    # Display the recorded value when available; unranked plays may only have a local estimate.
+    display_pp = score_info.pp if score_info.pp is not None else pp_info.pp
+    # Prefer the difficulty with this play's mods applied. RX/AP may need the server fallback.
     api_stars = score_info.beatmap.stars if score_info.beatmap else None
-    map_stars = getattr(mapinfo, "difficulty_rating", None) or getattr(original_mapinfo, "difficulty_rating", None)
-    display_stars = api_stars or map_stars or pp_info.stars
+    map_stars = mapinfo.difficulty_rating
+    display_stars = pp_info.stars or api_stars or map_stars or 0
     return await render_score_template(
         score_info,
         info,
         mapinfo,
-        original_mapinfo,
         pp_info,
         display_pp,
         display_stars,
-        if_pp,
-        ss_pp,
         grank,
         str(osu.absolute()),
         source,
     )
-
-
-def _format_pp(value) -> str:
-    try:
-        number = float(value)
-    except (TypeError, ValueError):
-        return str(value)
-    if number >= 1000:
-        return f"{number:,.0f}"
-    return f"{number:,.2f}".rstrip("0").rstrip(".")
 
 
 def _format_stat(value) -> str:
@@ -299,7 +278,7 @@ def _png_file_data_uri(path: Path) -> str:
 async def _cover_data_uri(map_id: int, set_id: int) -> str:
     try:
         cover_image = await get_bg(map_id, set_id)
-        cover = _image_data_uri(cover_image, "JPEG", (720, 450))
+        cover = await asyncio.to_thread(_image_data_uri, cover_image, "JPEG", (1600, 1000))
         cover_image.close()
         return cover
     except Exception:
@@ -351,12 +330,9 @@ async def render_score_template(
     score_info: UnifiedScore,
     info: UnifiedUser,
     mapinfo: Beatmap,
-    original_mapinfo: Beatmap,
     pp_info,
     display_pp: float,
     display_stars: float,
-    if_pp: str,
-    ss_pp: str,
     grank,
     osu_path: str,
     source: str,
@@ -393,7 +369,8 @@ async def render_score_template(
         judgements = [
             ("水果", stats.great),
             ("大果", stats.large_tick_hit),
-            ("小果", stats.small_tick_miss),
+            ("小果粒", stats.small_tick_hit),
+            ("小果粒漏", stats.small_tick_miss),
             ("MISS", stats.miss),
         ]
         judge_cols = 2
@@ -409,96 +386,6 @@ async def render_score_template(
         ]
         judge_cols = 3
         ratio = f"{stats.perfect / stats.great:.1f} : 1" if stats.great else "∞ : 1"
-
-    od = ("OD", original_mapinfo.accuracy, mapinfo.accuracy)
-    hp = ("HP", original_mapinfo.drain, mapinfo.drain)
-    if mode == 1:
-        dimension_values = [od, hp]
-    elif mode == 3:
-        dimension_values = [("KEYS", original_mapinfo.cs, mapinfo.cs), od, hp]
-    else:
-        dimension_values = [
-            ("CS", original_mapinfo.cs, mapinfo.cs),
-            ("AR", original_mapinfo.ar, mapinfo.ar),
-            od,
-            hp,
-        ]
-    dimension_max = 11 if any(current > 10 for _, _, current in dimension_values) else 10
-    dimensions = []
-    for name, original, current in dimension_values:
-        changed = not is_close(original, current)
-        dimensions.append(
-            {
-                "name": name,
-                "original": f"{original:.0f}" if name == "KEYS" else f"{original:.1f}",
-                "current": f"{current:.0f}" if name == "KEYS" else f"{current:.1f}",
-                "changed": changed,
-                "original_pos": min(100, max(0, original / dimension_max * 100)),
-                "current_pos": min(100, max(0, current / dimension_max * 100)),
-            }
-        )
-
-    accuracy_pp = {}
-    target_accuracies = (96, 98)
-    try:
-        calculator = get_osu_calculator()
-        for target_accuracy in target_accuracies:
-            accuracy_pp[target_accuracy] = calculator.calculate(
-                osu_path,
-                mode,
-                pp_score.mods,
-                target_accuracy,
-            ).pp
-    except Exception:
-        accuracy_pp = dict.fromkeys(target_accuracies, "nan")
-    try:
-        mode_pp = get_pp_components(pp_score, osu_path, source)
-    except Exception:
-        mode_pp = {}
-
-    if mode == 0:
-        pp_components = [
-            ("AIM", pp_info.pp_aim),
-            ("SPEED", pp_info.pp_speed),
-            ("ACC", pp_info.pp_acc),
-        ]
-        pp_targets = [
-            ("96% ACC", accuracy_pp[96]),
-            ("98% ACC", accuracy_pp[98]),
-            ("IF FC", if_pp),
-            ("SS PP", ss_pp),
-        ]
-        pp_items = []
-    elif mode == 1:
-        pp_components = [
-            ("难度", mode_pp.get("difficulty", 0)),
-            ("准确", mode_pp.get("accuracy", 0)),
-        ]
-        pp_targets = [
-            ("96% ACC", accuracy_pp[96]),
-            ("98% ACC", accuracy_pp[98]),
-            ("IF FC", if_pp),
-            ("SS PP", ss_pp),
-        ]
-        pp_items = []
-    elif mode == 2:
-        pp_components = [("PP 值", display_pp)]
-        pp_targets = [
-            ("96% ACC", accuracy_pp[96]),
-            ("98% ACC", accuracy_pp[98]),
-            ("IF FC", if_pp),
-            ("SS PP", ss_pp),
-        ]
-        pp_items = []
-    elif mode == 3:
-        pp_components = [("PP 值", display_pp)]
-        pp_targets = [
-            ("96% ACC", accuracy_pp[96]),
-            ("98% ACC", accuracy_pp[98]),
-            ("IF FC", if_pp),
-            ("SS PP", ss_pp),
-        ]
-        pp_items = []
 
     owners = list(mapinfo.owners or [])
     if not owners:
@@ -519,19 +406,7 @@ async def render_score_template(
         for (owner_id, username), avatar in zip(owner_pairs, owner_avatars)
     ]
 
-    mod_data = []
-    for mod in score_info.mods:
-        icon = osufile / "mods" / f"{mod.acronym}.png"
-        if icon.exists():
-            mod_data.append(
-                {
-                    "name": mod.acronym,
-                    "icon": _png_file_data_uri(icon),
-                    "speed_change": get_speed_change_label(mod),
-                }
-            )
-
-    rank_image = osufile / "ranking" / f"legacy-ranking-{score_info.rank}@2x.png"
+    mod_data = [{"name": mod.acronym, "speed_change": get_speed_change_label(mod)} for mod in score_info.mods]
 
     cover, player_avatar = await asyncio.gather(cover_task, avatar_task)
     total_objects = mapinfo.count_circles + mapinfo.count_sliders + mapinfo.count_spinners
@@ -561,7 +436,7 @@ async def render_score_template(
         "mode_name": mode_names[mode],
         "mode_code": mode_codes[mode],
         "eyebrow": "COLLABORATIVE BEATMAP" if len(owner_data) > 1 else "BEATMAP PERFORMANCE",
-        "ended_at": score_info.ended_at.strftime("%Y.%m.%d %H:%M:%S"),
+        "ended_at": score_info.ended_at.strftime("%Y.%m.%d  %H:%M:%S  UTC+8"),
         "status": mapinfo.status.upper(),
         "title": mapinfo.beatmapset.title,
         "title_class": (
@@ -586,17 +461,18 @@ async def render_score_template(
         "country": info.country_code,
         "country_rank": info.statistics.country_rank if info.statistics else None,
         "global_rank": info.statistics.global_rank if info.statistics else None,
+        "global_rank_percent": info.statistics.global_rank_percent if info.statistics else None,
         "team": team,
         "owners": owner_data,
         "mods": mod_data,
         "score": f"{(score_info.legacy_total_score or score_info.total_score):,}",
         "score_version": score_info.score_version if server.supports(ServerFeature.SCORE_VERSION) else None,
-        "pp": _format_pp(display_pp),
+        "pp": f"{display_pp:,.2f}",
         "accuracy": f"{score_info.accuracy:.4f}" if mode == 3 else f"{score_info.accuracy:.2f}",
         "combo": combo,
         "combo_is_full": combo_is_full,
         "stars": f"{display_stars:.2f}",
-        "rank_image": _png_file_data_uri(rank_image),
+        "rank": score_info.rank,
         "score_rank": grank,
         "profile_third_label": profile_third_label,
         "profile_third_value": profile_third_value,
@@ -609,14 +485,6 @@ async def render_score_template(
         "judgements": [
             {"label": label, "value": int(value or 0), "display": _format_stat(value)} for label, value in judgements
         ],
-        "dimension_max": dimension_max,
-        "dimensions": dimensions,
-        "pp_components": [{"label": label, "value": _format_pp(value)} for label, value in pp_components],
-        "pp_has_breakdown": mode in {0, 1},
-        "total_pp": _format_pp(display_pp),
-        "pp_target_title": "满连推演" if mode == 2 else "准确率推演",
-        "pp_targets": [{"label": label, "value": _format_pp(value)} for label, value in pp_targets],
-        "pp_items": [{"label": label, "value": _format_pp(value)} for label, value in pp_items],
     }
 
     return await render_score_svg(data)

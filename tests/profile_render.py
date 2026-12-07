@@ -83,7 +83,7 @@ def _install_instrumentation(monkeypatch):
     ):
         monkeypatch.setattr(score_mod, name, _wrap_async(getattr(score_mod, name), name))
 
-    for name in ("cal_pp", "get_if_pp_ss_pp", "get_pp_components", "cal_score_info"):
+    for name in ("cal_pp", "cal_score_info"):
         monkeypatch.setattr(score_mod, name, _wrap_sync(getattr(score_mod, name), name))
 
     monkeypatch.setattr(OsuCalculator, "calculate", _wrap_sync(OsuCalculator.calculate, "OsuCalculator.calculate"))
@@ -94,7 +94,7 @@ def _install_instrumentation(monkeypatch):
 _GROUPS = [
     ("网络 API", ["get_user_scores", "get_user_info_data", "osu_api", "ensure_osu_file"]),
     ("资源下载/读取", ["get_projectimg", "get_bg", "open_user_icon", "_owner_avatar_data", "_team_icon_data"]),
-    ("PP 计算", ["cal_pp", "get_if_pp_ss_pp", "get_pp_components", "OsuCalculator.calculate"]),
+    ("PP 计算", ["cal_pp", "OsuCalculator.calculate"]),
     ("原生 SVG 出图", ["render_score_svg"]),
     ("骨架", ["draw_score_pic", "render_score_template", "cal_score_info"]),
 ]

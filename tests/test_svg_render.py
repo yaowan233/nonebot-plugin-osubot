@@ -25,34 +25,21 @@ def test_score_svg_long_metadata_stays_inside_its_slots():
     team_name = "Furry Gaming International Championship Division"
     map_data = {"title": title, "artist": artist, "version": version, "stars": "14.76"}
     map_root = ElementTree.fromstring(f"<svg>{_render_map_strip(map_data)}</svg>")
-    map_texts = list(map_root.iter("text"))
-    title_node = next(node for node in map_texts if node.attrib["y"] == "151")
-    artist_node = next(node for node in map_texts if node.attrib["x"] == "368" and node.attrib["y"] == "186")
-    version_node = next(node for node in map_texts if node.attrib["y"] == "183")
-    star_rect = next(node for node in map_root.iter("rect") if node.attrib.get("y") == "122")
-    version_rect = next(node for node in map_root.iter("rect") if node.attrib.get("y") == "164")
 
-    rendered_title = title_node.text or ""
-    rendered_version = version_node.text or ""
-    assert rendered_title.endswith("…")
-    assert text_width(rendered_title, int(title_node.attrib["font-size"])) <= (
-        float(star_rect.attrib["x"]) - float(title_node.attrib["x"]) - 12
-    )
-    rendered_artist = artist_node.text or ""
-    assert rendered_artist.endswith("…")
-    assert text_width(rendered_artist, int(artist_node.attrib["font-size"])) <= 285
-    assert rendered_version.endswith("…")
-    assert text_width(rendered_version, int(version_node.attrib["font-size"])) <= (
-        float(version_rect.attrib["width"]) - 22
-    )
+    def by_role(role, tag="text"):
+        return next(node for node in map_root.iter(tag) if node.attrib.get("data-role") == role)
 
-    identity_root = ElementTree.fromstring(
-        f"<svg>{_render_identity({'username': 'KayotoRahn', 'team': {'short_name': 'FUR', 'name': team_name}})}</svg>"
-    )
-    team_node = next(node for node in identity_root.iter("text") if node.attrib.get("y") == "708")
-    rendered_team = team_node.text or ""
-    assert rendered_team.endswith("…")
-    assert text_width(rendered_team, int(team_node.attrib["font-size"])) <= 244
+    title_node, artist_node, version_node = by_role("map-title"), by_role("map-artist"), by_role("map-version")
+    for node, width in ((title_node, 1140), (artist_node, 960), (version_node, 665)):
+        assert text_width(node.text, int(node.attrib["font-size"]), font_kind=node.get("data-font", "torus")) <= width
+    assert (title_node.text or "").endswith("…")
+    star = by_role("star-pill", "rect")
+    assert float(star.attrib["x"]) > float(version_node.attrib["x"]) + text_width(version_node.text, 24, font_kind="torus")
+
+    identity = ElementTree.fromstring(f"<svg>{_render_identity({'username': 'KayotoRahn', 'team': {'name': team_name * 5}})}</svg>")
+    meta = next(node for node in identity.iter("text") if node.get("data-role") == "player-meta")
+    assert meta.text.endswith("…")
+    assert text_width(meta.text, int(meta.get("font-size")), font_kind="torus") <= 940
 
 
 def test_render_svg_jpeg_uses_requested_size():
@@ -96,6 +83,19 @@ def test_render_svg_jpeg_composites_external_background():
         assert image.getpixel((40, 40))[0] > image.getpixel((40, 40))[2]
 
 
+def test_player_card_secondary_ink_blends_with_the_cover():
+    from nonebot_plugin_osubot.draw.svg_render import render_svg_jpeg
+
+    svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg" width="120" height="74" data-font="torus">'
+        '<rect width="120" height="74" fill="#063044"/>'
+        '<text x="5" y="60" font-size="57" data-font="torus-bold" fill="white" opacity=".64">M</text></svg>'
+    )
+    with Image.open(render_svg_jpeg(svg, width=120, height=74, quality=100)) as im:
+        peak = max(im.convert("RGB").getdata(), key=sum)
+        assert all(abs(actual - expected) <= 5 for actual, expected in zip(peak, (165, 180, 188)))
+
+
 def test_thumbnail_data_uri_merges_concurrent_generation(tmp_path):
     from nonebot_plugin_osubot.draw.svg_render import thumbnail_data_uri
 
@@ -108,6 +108,7 @@ def test_thumbnail_data_uri_merges_concurrent_generation(tmp_path):
     assert (tmp_path / "cover.card-320x180-q84.jpg").exists()
 
 
+@pytest.mark.asyncio
 @pytest.mark.asyncio
 async def test_native_score_renderer_preserves_text_and_bundled_images():
     from nonebot_plugin_osubot.draw.score_svg import build_score_svg, render_score_svg
@@ -145,28 +146,20 @@ async def test_native_score_renderer_preserves_text_and_bundled_images():
     }
 
     svg = build_score_svg(data)
-    assert 'data-role="mod-settings"' in svg
-    assert 'width="50.625" height="36"' in svg
-    assert '<rect x="44" y="80" width="300" height="180" rx="15"' in svg
-    assert '<rect x="44" y="618" width="1352" height="256" rx="18"' in svg
+    assert ">DT 1.30×</text>" in svg
+    assert ">HD</text>" in svg
     assert ">NM</text>" not in svg
-
+    assert ">暂无判定数据</text>" in svg
+    assert all(label not in svg for label in ("谱面属性", "表现分构成", "PP 推演", "准确率推演"))
+    assert data["rank_image"] in svg  # Older serialised payloads still carry the grade artwork.
     result = await render_score_svg(data)
-
     with Image.open(result) as image:
         assert image.format == "JPEG"
         assert image.size == (1440, 900)
-        # The refined layout keeps the rank at right, the map strip at top-left,
-        # and the official mod strip directly after the star pill.
-        assert image.crop((1040, 160, 1370, 510)).convert("L").getextrema()[1] > 150
-        assert image.crop((250, 110, 700, 225)).convert("L").getextrema()[1] > 150
-        rate_region = image.crop((430, 120, 800, 165)).convert("RGB")
-        assert any(
-            red > 170 and red > green * 1.35
-            for y in range(rate_region.height)
-            for x in range(rate_region.width)
-            for red, green, _blue in (rate_region.getpixel((x, y)),)
-        )
+        # Artwork reaches the open right-hand side, well beyond the metadata block.
+        r, g, b = image.getpixel((1350, 170))
+        assert r < g < b
+        assert image.crop((55, 300, 110, 360)).getchannel("G").getextrema()[1] > 140
 
 
 def test_mania_score_judgements_show_yellow_rainbow_ratio():
@@ -207,16 +200,16 @@ def test_mania_score_map_strip_shows_ln_ratio_only_for_mania():
 
     mania_svg = _render_map_strip(data)
 
-    assert ">LN占比: </text>" in mania_svg
-    assert ">37.5%</text>" in mania_svg
+    assert "LN占比 37.5%" in mania_svg
     assert "LN占比" not in _render_map_strip({**data, "mode_code": "STD"})
 
 
 def test_score_atmosphere_has_no_visible_column_seams():
     """Cached background ambience must remain continuous across the canvas."""
-    from nonebot_plugin_osubot.draw.score_svg import HEIGHT, WIDTH, _atmosphere_rgba
+    from nonebot_plugin_osubot.draw.card_theme import _ambient
+    from nonebot_plugin_osubot.draw.score_svg import HEIGHT, WIDTH
 
-    atmosphere = Image.frombytes("RGBA", (WIDTH, HEIGHT), _atmosphere_rgba())
+    atmosphere = Image.frombytes("RGBA", (WIDTH, HEIGHT), _ambient(WIDTH, HEIGHT, "#ff5c9d"))
     background = Image.new("RGBA", (WIDTH, HEIGHT), "#587080")
     background.alpha_composite(atmosphere)
     column_colours = list(background.convert("RGB").resize((WIDTH // 4, 1), Image.Resampling.BOX).get_flattened_data())
@@ -237,12 +230,9 @@ async def test_native_score_raster_stays_inside_local_budget():
     """Keep the refined score layout inside the documented hot-path budget."""
     import base64
 
-    from nonebot_plugin_osubot.draw.score_svg import (
-        _atmosphere_rgba,
-        _background_jpeg,
-        render_score_svg,
-    )
-    from nonebot_plugin_osubot.draw.svg_render import warm_up_native_renderer
+    from nonebot_plugin_osubot.draw.card_theme import _ambient, stage_jpeg
+    from nonebot_plugin_osubot.draw.score_svg import render_score_svg
+    from nonebot_plugin_osubot.draw.svg_render import _fitted_background_jpeg, warm_up_native_renderer
 
     cover = BytesIO()
     avatar = BytesIO()
@@ -304,8 +294,9 @@ async def test_native_score_raster_stays_inside_local_budget():
     }
 
     await warm_up_native_renderer()
-    _background_jpeg.cache_clear()
-    _atmosphere_rgba.cache_clear()
+    _ambient.cache_clear()
+    stage_jpeg.cache_clear()
+    _fitted_background_jpeg.cache_clear()
     cold_started = time.perf_counter()
     await render_score_svg(data)
     cold_elapsed = time.perf_counter() - cold_started
@@ -319,3 +310,50 @@ async def test_native_score_raster_stays_inside_local_budget():
     assert cold_elapsed < 0.8, cold_elapsed
     # Raster plus final encoding have a combined local budget of 500 ms.
     assert statistics.median(samples) < 0.5, samples
+
+
+def test_delta_chip_centres_its_content_and_colours_by_direction():
+    """A change marker sits optically centred in its pill; red rises, green falls."""
+    from nonebot_plugin_osubot.draw.card_theme import FALL, RISE, delta_chip
+    from nonebot_plugin_osubot.draw.svg_render import render_svg_jpeg
+
+    for change, colour in (("↑3", RISE), ("(+1,204,331)", RISE), ("↓57", FALL), ("(-0.12%)", FALL)):
+        svg, _width = delta_chip(20, 40, change)
+        assert f'fill="{colour}"' in svg
+        rendered = render_svg_jpeg(
+            '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="80">'
+            f'<rect width="200" height="80" fill="#ffffff"/>{svg}</svg>',
+            width=200,
+            height=80,
+        )
+        with Image.open(rendered) as image:
+            pixels = image.convert("RGB").load()
+            pill = []
+            ink = []
+            for y in range(80):
+                for x in range(200):
+                    red, green, blue = pixels[x, y]
+                    if min(red, green, blue) < 240:
+                        pill.append((x, y))
+                    # The 12% tint has a chroma of 13-20, so anything above 35
+                    # is marker ink, including the antialiased edge of thin strokes.
+                    if max(red, green, blue) - min(red, green, blue) > 35:
+                        ink.append((x, y))
+        pill_box = (
+            min(x for x, _ in pill),
+            min(y for _, y in pill),
+            max(x for x, _ in pill),
+            max(y for _, y in pill),
+        )
+        ink_box = (
+            min(x for x, _ in ink),
+            min(y for _, y in ink),
+            max(x for x, _ in ink),
+            max(y for _, y in ink),
+        )
+        left, right = ink_box[0] - pill_box[0], pill_box[2] - ink_box[2]
+        top, bottom = ink_box[1] - pill_box[1], pill_box[3] - ink_box[3]
+        assert left >= 4, (change, left)
+        assert abs(left - right) <= 2, (change, left, right)
+        if change in {"↑3", "↓57"}:
+            assert abs(top - bottom) <= 2, (change, top, bottom)

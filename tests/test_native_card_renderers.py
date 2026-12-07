@@ -1,4 +1,3 @@
-import re
 import time
 from io import BytesIO
 from types import SimpleNamespace
@@ -118,7 +117,7 @@ def test_mod_strip_hides_nm_and_preserves_custom_speed_mod_artwork():
 
 
 def test_info_and_score_history_use_the_unified_mod_strip():
-    from nonebot_plugin_osubot.draw.info_svg import _bp_card
+    from nonebot_plugin_osubot.draw.info_svg import _bp_row
     from nonebot_plugin_osubot.draw.score_history_svg import _row
 
     shared = {
@@ -129,11 +128,18 @@ def test_info_and_score_history_use_the_unified_mod_strip():
         "pp": 100,
         "accuracy": 99,
     }
-    info_svg = _bp_card(shared, 0, 0)
-    assert info_svg.count("<image") == 2
-    assert 'width="33.75" height="24"' in info_svg
-    assert 'x="718.75" y="72" width="33.75" height="24"' in info_svg
-    assert 'data-role="mod-settings"' in info_svg
+    info_svg, _height = _bp_row(shared, 0, 0)
+    assert info_svg.count("<image") == 3  # Grade and both official glyphs.
+    assert ">DT 1.30×</text>" in info_svg
+    assert ">HD</text>" in info_svg
+    assert ">NM</text>" not in info_svg
+    # Cached payloads can still contain the old base star field; the only
+    # badge must show the effective difficulty and never add a second row.
+    long_row, long_height = _bp_row({**shared, "base_stars": 4, "title": "Very long title " * 20,
+                                    "mods": ["HD", "HR", "DT", "CL"]}, 1, 72)
+    assert long_height == _height == 72
+    assert long_row.count('data-role="star-pill"') == 1
+    assert "★ 5.00" in long_row and "★ 4.00" not in long_row and "含模组" not in long_row
 
     history_svg = _row(
         {
@@ -152,9 +158,44 @@ def test_info_and_score_history_use_the_unified_mod_strip():
     assert 'data-role="mod-settings"' in history_svg
 
 
-def test_info_svg_restores_badge_cards_and_equal_grade_columns():
-    from nonebot_plugin_osubot.draw.info_svg import build_info_svg
-    from nonebot_plugin_osubot.draw.svg_render import text_width
+@pytest.mark.asyncio
+async def test_profile_uses_custom_background_before_remote_cover(tmp_path, monkeypatch):
+    from importlib import import_module
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from PIL import Image
+
+    module = import_module("nonebot_plugin_osubot.draw.info")
+    monkeypatch.setattr(module, "user_cache_path", tmp_path)
+    player = SimpleNamespace(id=42, cover_url="https://example.test/cover.jpg")
+    directory = tmp_path / "42"
+    directory.mkdir()
+    custom = directory / "info.png"
+    Image.new("RGB", (80, 40), "#ff0055").save(custom)
+
+    async def fetch(_url, path):
+        Image.new("RGB", (80, 40), "#4488ff").save(path)
+
+    fetch = AsyncMock(side_effect=fetch)
+    monkeypatch.setattr(module, "get_pfm_img", fetch)
+    personal = await module._profile_background(player, "osu")
+    fetch.assert_not_awaited()
+    custom.unlink()
+    official = await module._profile_background(player, "osu")
+    fetch.assert_awaited_once()
+    assert personal.startswith("data:image/jpeg;") and official.startswith("data:image/jpeg;")
+    assert personal != official
+    player.cover = SimpleNamespace(url="https://example.test/active-preset.jpg")
+    await module._profile_background(player, "osu")
+    assert fetch.await_args.args[0] == player.cover.url
+    player.cover = None
+    player.cover_url = None
+    assert await module._profile_background(player, "osu") is None
+
+
+def test_info_svg_renders_badges_grades_and_trend_on_the_shared_stage():
+    from nonebot_plugin_osubot.draw.info_svg import WIDTH, build_info_svg
 
     badge = {
         "image_data": _image_uri("#ff3f8e"),
@@ -167,33 +208,134 @@ def test_info_svg_restores_badge_cards_and_equal_grade_columns():
         "country_code": "CN",
         "mode": "fruits",
         "badges": [badge] * 9,
+        "rank_history": [5, 4, 3, 3],
+        "xh_change": "(+1)",
         "statistics": {
+            "global_rank": 3,
+            "global_rank_percent": 0.000001,
             "level": {"current": 100, "progress": 50},
             "grade_counts": {"ssh": 1, "ss": 2, "sh": 3, "s": 4, "a": 5},
         },
     }
 
-    svg = build_info_svg(payload)
+    svg, height = build_info_svg(payload)
+    _plain_svg, plain_height = build_info_svg({**payload, "badges": None})
 
-    assert "最近 8 枚 / 共 9 枚" in svg
-    assert 'data-role="info-bp-divider" x1="625" y1="671"' in svg
-    assert 'width="118.875" height="55"' in svg
-    assert 'id="info-badge-' not in svg
-    for boundary in (136, 218, 300, 382):
-        assert f'x1="{boundary}" y1="862" x2="{boundary}" y2="909"' in svg
-    for rank in ("xh", "x", "sh", "s", "a"):
-        assert f"rank-clip-{rank}-" in svg
-    assert 'text-anchor="start" fill="#111824" opacity="1">90 天排名趋势</text>' in svg
-    progress_x = max(135, 54 + text_width("100", 58) + 20)
-    assert f'x="{progress_x}" y="758"' in svg
-    assert '<polygon points="0,0 575,0 500,1140 0,1140"/>' in svg
-    assert '<polygon points="562,0 586,0 511,1140 487,1140" fill="#ff3f8e"/>' in svg
-    forbidden_neutral_text = {"#98a7ba", "#dce4ed", "#79879a", "#728196", "#77869a", "#697681", "#7d8791", "#65717d"}
-    text_colors = set(re.findall(r'<text[^>]+fill="(#[0-9a-fA-F]{6})"', svg))
-    assert text_colors.isdisjoint(forbidden_neutral_text)
-    assert ">账号年龄</text>" in svg
-    assert ">日均游玩</text>" in svg
-    assert ">平均单次</text>" in svg
+    assert WIDTH == 1120
+    assert plain_height < height
+    import xml.etree.ElementTree as ET
+    labels = " ".join(ET.fromstring(svg).itertext())
+    assert labels.count("Tournament Champion") == 9
+    assert "资料徽章 · 9 枚" in svg
+    assert "接水果模式 · CTB" in svg
+    assert svg.count('width="70" height="34"') == 5
+    assert 'data-role="delta"' in svg
+    assert "近4天全球排名" in svg
+    assert ">#5</text>" in svg and ">#3</text>" in svg
+    assert all(label not in labels for label in ("账号年龄", "日均游玩", "平均单次", "命中准确率"))
+    assert all(label in labels for label in ("游玩次数", "累计命中", "排名总分", "总分",
+                                             "游玩时长", "最高连击", "回放观看", "资料徽章"))
+    assert ">暂无最佳成绩</text>" in svg
+
+
+@pytest.mark.parametrize(
+    ("history", "runs", "dots", "labels"),
+    [
+        ([51, 56, 54], [3], 0, ("#51", "#54", "最低 #56", "第 1 天", "第 3 天")),
+        ([1] * 90, [90], 2, ("#1", "首日", "第 90 天")),
+        ([3, 4, None, 5], [2], 1, ("#3", "#5", "最低 #5", "第 4 天")),
+        ([1], [], 1, ("#1", "首日")),
+        ([None, 0], [], 0, ("暂无排名记录",)),
+        ([], [], 0, ("暂无排名记录",)),
+    ],
+)
+def test_profile_rank_history_matches_the_series(history, runs, dots, labels):
+    import xml.etree.ElementTree as ET
+    from nonebot_plugin_osubot.draw.info_svg import _trend
+
+    svg = ET.fromstring(f"<svg>{_trend({'rank_history': history})}</svg>")
+    lines = svg.findall("polyline")
+    assert [len(line.get("points").split()) for line in lines] == runs
+    assert len(svg.findall("circle")) == dots
+    assert set(labels) <= {node.text for node in svg.findall("text")}
+    if dots == 2:
+        assert all(dot.get("fill") == lines[0].get("stroke") for dot in svg.findall("circle"))
+    if history == [51, 56, 54]:
+        heights = [float(point.split(",")[1]) for point in lines[0].get("points").split()]
+        assert heights[0] < heights[2] < heights[1]
+
+
+@pytest.mark.parametrize(("count", "columns", "rows"), [(9, 3, 3), (28, 4, 7)])
+def test_profile_badge_grid_uses_reference_row_count(count, columns, rows):
+    import xml.etree.ElementTree as ET
+    from nonebot_plugin_osubot.draw.info_svg import _badges
+
+    body, _ = _badges([{"description": f"badge-{i}"} for i in range(count)], 0)
+    cells = [n for n in ET.fromstring(f"<svg>{body}</svg>").iter("text") if (n.text or "").startswith("badge-")]
+    assert len(cells) == count
+    assert len({n.get("x") for n in cells}) == columns
+    assert len({n.get("y") for n in cells}) == rows
+
+
+@pytest.mark.parametrize(("count", "date_step"), [(3, 39), (16, 25)])
+def test_badge_date_follows_its_caption_within_a_shared_row(count, date_step):
+    from xml.etree import ElementTree
+    from nonebot_plugin_osubot.draw.info_svg import _badges
+
+    badges = [
+        {"description": "Cup", "awarded_at": "2026-01-01"},
+        {"description": "Tournament Competition Winning Team", "awarded_at": "2026-02-02"},
+    ] + [{} for _ in range(count - 2)]
+    markup, _ = _badges(badges, 0)
+    nodes = ElementTree.fromstring(f"<svg>{markup}</svg>").findall("text")[1:]
+    columns = {}
+    for node in nodes:
+        columns.setdefault(node.get("x"), []).append(float(node.get("y")))
+    short, long = columns.values()
+    assert len(short) == 2 and len(long) > 2
+    assert short[-1] - short[-2] == pytest.approx(date_step)
+    assert long[-1] - long[-2] == pytest.approx(date_step)
+    assert short[0] > long[0] and short[-1] < long[-1]
+    assert short[0] + short[-1] == pytest.approx(long[0] + long[-1])
+
+
+def test_profile_wrap_keeps_a_word_that_fits_without_an_ellipsis():
+    from nonebot_plugin_osubot.draw.info_svg import _wrap_label
+
+    assert _wrap_label("Frost Blossom Cup 2023 Winning Team", 159, 22) == [
+        "Frost Blossom", "Cup 2023", "Winning Team"
+    ]
+
+
+@pytest.mark.parametrize(("level", "top"), [(60, "#f0e4a8"), (102, "#ffe957"), (107, "#97dcff"), (113, "#ffe957")])
+def test_level_seal_uses_the_same_finish_at_both_card_sizes(level, top):
+    import xml.etree.ElementTree as ET
+    from nonebot_plugin_osubot.draw.player_card import level_seal
+
+    for size in (28, 55):
+        svg = ET.fromstring(f"<svg>{level_seal(5, 8, level, size)}</svg>")
+        gradient = svg.find("defs/linearGradient")
+        assert gradient.get("x1") == gradient.get("x2")
+        assert gradient.find("stop").get("stop-color") == top
+        assert svg.find("text").text == str(level)
+
+
+def test_score_ranked_badge_and_player_rank_have_independent_colours():
+    from xml.etree import ElementTree
+    from nonebot_plugin_osubot.draw.score_svg import _render_identity, _render_map_strip
+
+    def fragment(markup):
+        return ElementTree.fromstring(f"<svg>{markup}</svg>")
+
+    ranked = fragment(_render_map_strip({"status": "ranked"}))
+    assert ranked.find(".//text[.='RANKED']").get("fill") == "#88ff82"
+    assert ranked.find(".//rect[@fill='#160b0e']").get("stroke") == "#72ba66"
+    pending = fragment(_render_map_strip({"status": "PENDING"}))
+    assert pending.find(".//text[.='PENDING']").get("fill") == "#f2cf7a"
+
+    player = fragment(_render_identity({"global_rank": 54, "global_rank_percent": 0.0001}))
+    assert player.find(".//text[.='全球']").get("fill") == "#ffffff"
+    assert player.find(".//text[.='#54']").get("data-gradient-stops").split()[-1] == "#f17ab1"
 
 
 def test_info_svg_keeps_pp_unit_and_bp_shade_clear_of_content():
@@ -215,21 +357,19 @@ def test_info_svg_keeps_pp_unit_and_bp_shade_clear_of_content():
         "best_plays": [{"rank": "X", "title": "Map", "stars": 10.3, "pp": 1601}],
     }
 
-    svg = build_info_svg(payload)
+    svg, height = build_info_svg(payload)
 
-    assert 'fill="#07111dbb"' not in svg
-    assert 'id="info-bp-shade-0"' in svg
-    assert 'stop-opacity="0"' in svg
-    assert "近期荣誉" not in svg
-    assert "暂无荣誉徽章" not in svg
-    assert 'data-role="info-bp-divider" x1="625" y1="520"' in svg
-    assert 'x1="635" y1="735" x2="831" y2="735" stroke="#c8ced1" stroke-dasharray="2 3"' in svg
-    assert f'x="{1075 + text_width("26,925.2", 70) + 14}" y="193"' in svg
-    assert 'data-gradient-start="#ffe600" data-gradient-end="#ed82ff"' in svg
-    assert ">地区排名</text>" in svg
-    assert ">CN #2</text>" in svg
-    expected_bp_count_x = 635 + text_width("最佳成绩", 20) + 10
-    assert f'x="{expected_bp_count_x}" y="551"' in svg
+    assert "资料徽章 ·" not in svg
+    assert 'data-gradient-start="#fbef78" data-gradient-end="#9792e7"' in svg
+    assert ">中国排名</text>" in svg
+    assert ">#2</text>" in svg
+    import xml.etree.ElementTree as ET
+    nodes = {n.text:n for n in ET.fromstring(svg).iter("{http://www.w3.org/2000/svg}text")}
+    pp = nodes[".20"]
+    end = float(pp.get("x")) + text_width(pp.text, int(pp.get("font-size")), font_kind="torus-semibold")
+    assert float(nodes["pp"].get("x")) >= end + 6
+    assert float(nodes["pp"].get("x")) < float(nodes["全球排名"].get("x")) - 30
+    assert height < 1450
 
 
 def test_bmap_svg_restores_difficulty_visuals_and_keeps_all_tags():
@@ -396,21 +536,21 @@ def test_map_svg_only_shows_star_change_card_for_actual_change_and_wraps_tags():
 @pytest.mark.parametrize(
     ("rank", "percent", "expected"),
     [
-        (100, 0.5, ("#ffe600", "#ed82ff")),
-        (101, 0.00049, ("#97dcff", "#ed82ff")),
-        (1000, 0.00249, ("#d9f8d3", "#a0cf96")),
-        (5000, 0.00499, ("#a8f0ef", "#52e0df")),
-        (25_000, 0.0249, ("#f0e4a8", "#e0c952")),
-        (50_000, 0.0499, ("#e0e0eb", "#a3a3c2")),
-        (250_000, 0.249, ("#b88f7a", "#855c47")),
-        (500_000, 0.499, ("#bab3ab", "#bab3ab")),
-        (500_001, 0.5, ("#cccccc", "#999999")),
+        (100, 0.5, ("#fbef78", "#9792e7")),
+        (101, 0.00049, ("#38bdf8", "#c026d3")),
+        (1000, 0.00249, ("#4ade80", "#15803d")),
+        (5000, 0.00499, ("#22d3ee", "#0891b2")),
+        (25_000, 0.0249, ("#eab308", "#b45309")),
+        (50_000, 0.0499, ("#94a3b8", "#64748b")),
+        (250_000, 0.249, ("#b45309", "#7c2d12")),
+        (500_000, 0.499, ("#78716c", "#57534e")),
+        (500_001, 0.5, ("#9ca3af", "#6b7280")),
     ],
 )
 def test_info_global_rank_tier_colors(rank, percent, expected):
-    from nonebot_plugin_osubot.draw.info_svg import _rank_colors
+    from nonebot_plugin_osubot.draw.player_card import rank_colors
 
-    assert _rank_colors({"global_rank": rank, "global_rank_percent": percent}) == expected
+    assert rank_colors({"global_rank": rank, "global_rank_percent": percent}) == expected
 
 
 @pytest.mark.asyncio
