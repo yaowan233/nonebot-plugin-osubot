@@ -34,9 +34,13 @@ def test_score_svg_long_metadata_stays_inside_its_slots():
         assert text_width(node.text, int(node.attrib["font-size"]), font_kind=node.get("data-font", "torus")) <= width
     assert (title_node.text or "").endswith("…")
     star = by_role("star-pill", "rect")
-    assert float(star.attrib["x"]) > float(version_node.attrib["x"]) + text_width(version_node.text, 24, font_kind="torus")
+    assert float(star.attrib["x"]) > float(version_node.attrib["x"]) + text_width(
+        version_node.text, 24, font_kind="torus"
+    )
 
-    identity = ElementTree.fromstring(f"<svg>{_render_identity({'username': 'KayotoRahn', 'team': {'name': team_name * 5}})}</svg>")
+    identity = ElementTree.fromstring(
+        f"<svg>{_render_identity({'username': 'KayotoRahn', 'team': {'name': team_name * 5}})}</svg>"
+    )
     meta = next(node for node in identity.iter("text") if node.get("data-role") == "player-meta")
     assert meta.text.endswith("…")
     assert text_width(meta.text, int(meta.get("font-size")), font_kind="torus") <= 940

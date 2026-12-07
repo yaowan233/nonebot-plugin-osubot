@@ -135,8 +135,9 @@ def test_info_and_score_history_use_the_unified_mod_strip():
     assert ">NM</text>" not in info_svg
     # Cached payloads can still contain the old base star field; the only
     # badge must show the effective difficulty and never add a second row.
-    long_row, long_height = _bp_row({**shared, "base_stars": 4, "title": "Very long title " * 20,
-                                    "mods": ["HD", "HR", "DT", "CL"]}, 1, 72)
+    long_row, long_height = _bp_row(
+        {**shared, "base_stars": 4, "title": "Very long title " * 20, "mods": ["HD", "HR", "DT", "CL"]}, 1, 72
+    )
     assert long_height == _height == 72
     assert long_row.count('data-role="star-pill"') == 1
     assert "★ 5.00" in long_row and "★ 4.00" not in long_row and "含模组" not in long_row
@@ -224,6 +225,7 @@ def test_info_svg_renders_badges_grades_and_trend_on_the_shared_stage():
     assert WIDTH == 1120
     assert plain_height < height
     import xml.etree.ElementTree as ET
+
     labels = " ".join(ET.fromstring(svg).itertext())
     assert labels.count("Tournament Champion") == 9
     assert "资料徽章 · 9 枚" in svg
@@ -233,8 +235,10 @@ def test_info_svg_renders_badges_grades_and_trend_on_the_shared_stage():
     assert "近4天全球排名" in svg
     assert ">#5</text>" in svg and ">#3</text>" in svg
     assert all(label not in labels for label in ("账号年龄", "日均游玩", "平均单次", "命中准确率"))
-    assert all(label in labels for label in ("游玩次数", "累计命中", "排名总分", "总分",
-                                             "游玩时长", "最高连击", "回放观看", "资料徽章"))
+    assert all(
+        label in labels
+        for label in ("游玩次数", "累计命中", "排名总分", "总分", "游玩时长", "最高连击", "回放观看", "资料徽章")
+    )
     assert ">暂无最佳成绩</text>" in svg
 
 
@@ -302,9 +306,7 @@ def test_badge_date_follows_its_caption_within_a_shared_row(count, date_step):
 def test_profile_wrap_keeps_a_word_that_fits_without_an_ellipsis():
     from nonebot_plugin_osubot.draw.info_svg import _wrap_label
 
-    assert _wrap_label("Frost Blossom Cup 2023 Winning Team", 159, 22) == [
-        "Frost Blossom", "Cup 2023", "Winning Team"
-    ]
+    assert _wrap_label("Frost Blossom Cup 2023 Winning Team", 159, 22) == ["Frost Blossom", "Cup 2023", "Winning Team"]
 
 
 @pytest.mark.parametrize(("level", "top"), [(60, "#f0e4a8"), (102, "#ffe957"), (107, "#97dcff"), (113, "#ffe957")])
@@ -364,7 +366,8 @@ def test_info_svg_keeps_pp_unit_and_bp_shade_clear_of_content():
     assert ">中国排名</text>" in svg
     assert ">#2</text>" in svg
     import xml.etree.ElementTree as ET
-    nodes = {n.text:n for n in ET.fromstring(svg).iter("{http://www.w3.org/2000/svg}text")}
+
+    nodes = {n.text: n for n in ET.fromstring(svg).iter("{http://www.w3.org/2000/svg}text")}
     pp = nodes[".20"]
     end = float(pp.get("x")) + text_width(pp.text, int(pp.get("font-size")), font_kind="torus-semibold")
     assert float(nodes["pp"].get("x")) >= end + 6

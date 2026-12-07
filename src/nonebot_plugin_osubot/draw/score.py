@@ -25,7 +25,6 @@ from .utils import (
     open_user_icon,
     filter_scores_with_regex,
 )
-from .static import osufile
 from .score_svg import render_score_svg
 
 
