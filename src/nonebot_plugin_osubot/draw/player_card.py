@@ -244,11 +244,13 @@ def metric(value, digits=0, suffix=""):
     return f"{value:,.{digits}f}{suffix}" if isinstance(value, (int, float)) else "—"
 
 
-def change(x, y, value):
+def change(x, y, value, *, anchor="start"):
     if not value:
         return ""
     label = str(value).strip("()")
-    return text(x, y, label, 17, fill="#98e5ae" if label.startswith(("+", "↑")) else "#f5a5bb", role="delta")
+    return text(
+        x, y, label, 17, fill="#98e5ae" if label.startswith(("+", "↑")) else "#f5a5bb", role="delta", anchor=anchor
+    )
 
 
 # Diagonal ink samples from the large rank, the quieter history endpoint,
@@ -299,8 +301,8 @@ def rank_colors(stats: dict) -> tuple[str, str]:
     return RANK_TIERS[tier]
 
 
-def rank_text(x, y, value, size, stats, *, compact=False, font_kind=None):
+def rank_text(x, y, value, size, stats, *, compact=False, font_kind=None, anchor="start"):
     colours = rank_colors(stats)
     if colours == RANK_TIERS["lustrous"]:
         colours = COMPACT_LUSTROUS if compact else LUSTROUS
-    return svg_components.gradient_text(x, y, value, size, *colours, font_kind=font_kind)
+    return svg_components.gradient_text(x, y, value, size, *colours, font_kind=font_kind, anchor=anchor)

@@ -800,17 +800,27 @@ def test_profile_stat_rows_have_equal_padding_between_rules():
 @pytest.mark.parametrize(
     ("rank", "country_rank", "percent"), [(347614, 5462, 0.16), (12345678, 876543, None), (3, 2, 0.00001)]
 )
-def test_profile_ranks_fit_before_the_column_dividers(rank, country_rank, percent):
+def test_profile_ranks_are_centered_between_the_column_dividers(rank, country_rank, percent):
     import xml.etree.ElementTree as ET
     from nonebot_plugin_osubot.draw.info_svg import build_info_svg
     from nonebot_plugin_osubot.draw.svg_render import font_for_text
 
     stats = {"global_rank": rank, "country_rank": country_rank, "global_rank_percent": percent}
-    root = ET.fromstring(build_info_svg({"statistics": stats})[0])
-    for value, divider in ((rank, 638), (country_rank, 839)):
-        node = next(n for n in root.iter() if n.tag.endswith("}text") and n.text == f"#{value:,}")
-        font = font_for_text(node.text, int(node.get("font-size")), font_kind=node.get("data-font"))
-        assert float(node.get("x")) + font.getbbox(node.text)[2] <= divider - 12
+    user = {"statistics": stats, "country_code": "CN", "rank_change": "(+12)", "country_rank_change": "(+4)"}
+    root = ET.fromstring(build_info_svg(user)[0])
+    for labels, left, right in (
+        (("全球排名", f"#{rank:,}", "+12"), 432, 638),
+        (("中国排名", f"#{country_rank:,}", "+4"), 638, 839),
+    ):
+        for label in labels:
+            node = next(n for n in root.iter() if n.tag.endswith("}text") and n.text == label)
+            font = font_for_text(label, int(node.get("font-size")), font_kind=node.get("data-font"))
+            anchor = {"start": "ls", "middle": "ms", "end": "rs"}[node.get("text-anchor", "start")]
+            x0, _, x1, _ = font.getbbox(label, anchor=anchor)
+            x = float(node.get("x"))
+            margins = (x + x0 - left, right - x - x1)
+            assert min(margins) >= 11
+            assert abs(margins[0] - margins[1]) <= 2, (label, margins)
 
 
 def test_profile_team_flag_sits_next_to_team_name():
