@@ -808,10 +808,13 @@ def test_profile_ranks_are_centered_between_the_column_dividers(rank, country_ra
     stats = {"global_rank": rank, "country_rank": country_rank, "global_rank_percent": percent}
     user = {"statistics": stats, "country_code": "CN", "rank_change": "(+12)", "country_rank_change": "(+4)"}
     root = ET.fromstring(build_info_svg(user)[0])
-    for labels, left, right in (
-        (("全球排名", f"#{rank:,}", "+12"), 432, 638),
-        (("中国排名", f"#{country_rank:,}", "+4"), 638, 839),
+    for heading, labels, left, right in (
+        ("全球排名", (f"#{rank:,}", "+12"), 432, 638),
+        ("中国排名", (f"#{country_rank:,}", "+4"), 638, 839),
     ):
+        title = next(n for n in root.iter() if n.tag.endswith("}text") and n.text == heading)
+        assert title.get("text-anchor") == "start"
+        assert float(title.get("x")) == left + 12
         for label in labels:
             node = next(n for n in root.iter() if n.tag.endswith("}text") and n.text == label)
             font = font_for_text(label, int(node.get("font-size")), font_kind=node.get("data-font"))

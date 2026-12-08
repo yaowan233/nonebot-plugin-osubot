@@ -93,7 +93,8 @@ def _identity(user):
         centered = i in (1, 2)
         anchor = "middle" if centered else "start"
         width = dividers[i] - dividers[i - 1] - 24 if centered else RIGHT - x
-        parts.append(text(x, 352 if i == 0 else 365, label, 22, opacity=0.88, anchor=anchor))
+        label_x = dividers[i - 1] + 12 if centered else x
+        parts.append(text(label_x, 352 if i == 0 else 365, label, 22, opacity=0.88))
         if key == "rank_change" and rank and stats.get("global_rank_percent") is not None:
             size = fit_text(value, width, 66, 12, font_kind="torus-bold")
             parts.append(rank_text(x, 435, value, size, stats, font_kind="torus-bold", anchor=anchor))
