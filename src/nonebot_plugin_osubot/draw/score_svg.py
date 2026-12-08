@@ -138,7 +138,7 @@ def _render_judgements(data, top=590):
         parts.append(text(x + 94, top, f"判定总数  {data['judgement_total']}", 17, fill=MUTED))
     if not items:
         parts.append(text(x, top + 45, "暂无判定数据", 18, fill=MUTED))
-    cols = 3 if len(items) >= 5 else 2
+    cols = 3 if len(items) >= 5 and data.get("mode_code") != "CTB" else 2
     colours = JUDGEMENT_COLOURS.get(data.get("mode_code"), JUDGEMENT_COLOURS["STD"])
     for i, row in enumerate(items):
         col_x = x + (i % cols) * width / cols

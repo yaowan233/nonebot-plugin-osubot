@@ -361,3 +361,26 @@ def test_delta_chip_centres_its_content_and_colours_by_direction():
         assert abs(left - right) <= 2, (change, left, right)
         if change in {"↑3", "↓57"}:
             assert abs(top - bottom) <= 2, (change, top, bottom)
+
+
+@pytest.mark.parametrize("counts", [(1294, 115, 120, 1, 0), (12345, 67890, 54321, 98765, 12345)])
+def test_ctb_score_judgement_labels_and_counts_fit(counts):
+    from nonebot_plugin_osubot.draw.score_svg import _render_judgements
+    from nonebot_plugin_osubot.draw.svg_render import text_width
+
+    labels = ("水果", "大果", "小果粒", "小果粒漏", "MISS")
+    rows = [{"label": label, "value": count, "display": f"{count:,}"} for label, count in zip(labels, counts)]
+    svg = _render_judgements({"mode_code": "CTB", "judgements": rows})
+    nodes = list(ElementTree.fromstring(f"<svg>{svg}</svg>").iter("text"))
+
+    def width(node):
+        return text_width(node.text, int(node.attrib["font-size"]), font_kind=node.get("data-font", "torus"))
+
+    for row in rows:
+        label = next((node for node in nodes if node.text == row["label"]), None)
+        assert label is not None, row["label"]
+        value = next(node for node in nodes if node.text == row["display"] and node.get("y") == label.get("y"))
+
+        label_end = float(label.attrib["x"]) + width(label)
+        value_start = float(value.attrib["x"]) - width(value)
+        assert value_start - label_end >= 8, row["label"]
