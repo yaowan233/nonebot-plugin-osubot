@@ -15,7 +15,7 @@ from .player_card import COUNTRIES, MUTED, change, flag_uri, frame, grade, line,
 from .player_card import HISTORY_RANK, LUSTROUS, rank_text
 from .svg_components import grade_letters, gradient_text, image, number, text
 from .player_card import fit_text, fitted_text, headline, level_seal, supporter_hearts, text_width, truncate_text
-from .svg_render import render_svg_jpeg_async, trim_horizontal_bars, text_width as font_width
+from .svg_render import font_for_text, render_svg_jpeg_async, trim_horizontal_bars, text_width as font_width
 
 WIDTH, LEFT, RIGHT = 1120, 56, 1066
 BP_ROW_HEIGHT = 72
@@ -167,13 +167,20 @@ def _trend(user):
         parts.append(gradient_text(84, 660, end_rank, size, *LUSTROUS, font_kind="torus-bold"))
     else:
         size = fit_text(start_rank + end_rank, 146, 41, 12, font_kind="torus-semibold")
-        arrow_x = 84 + font_width(start_rank, size, font_kind="torus-semibold") + 21
+        font = font_for_text(start_rank, size, font_kind="torus-semibold")
+        start_box = font.getbbox(start_rank, anchor="ls")
+        end_box = font.getbbox(end_rank, anchor="ls")
+        baseline = 650
+        arrow_x = 83 + start_box[2] + 21
+        arrow_y = baseline + (min(start_box[1], end_box[1]) + max(start_box[3], end_box[3])) / 2
         parts.extend(
             (
-                headline(83, 650, start_rank, size),
-                f'<path d="M{arrow_x} 637h29m-9-7 9 7-9 7" fill="none" stroke="#f3efef" '
+                headline(83, baseline, start_rank, size),
+                f'<path d="M{arrow_x} {arrow_y}h29m-9-7 9 7-9 7" fill="none" stroke="#f3efef" '
                 'stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>',
-                gradient_text(arrow_x + 51, 650, end_rank, size, *HISTORY_RANK, font_kind="torus-semibold"),
+                gradient_text(
+                    arrow_x + 29 + 21 - end_box[0], baseline, end_rank, size, *HISTORY_RANK, font_kind="torus-semibold"
+                ),
             )
         )
     parts.append(_trend_lines(values, len(history), best, worst))
@@ -214,25 +221,27 @@ def _statistics(user):
         ("回放观看", metric(stats.get("replays_watched_by_others")), None),
         ("资料徽章", number(len(user.get("badges") or [])), "badge_count_change"),
     ]
-    parts = [headline(LEFT + 2, 760, "游戏统计", 36), line(LEFT, 777, RIGHT)]
+    grid_top, row_height = 777, 114
+    parts = [headline(LEFT + 2, 760, "游戏统计", 36)]
+    parts.extend(line(LEFT, grid_top + i * row_height, RIGHT) for i in range(3))
     compare = str(user.get("footer") or "").partition("|")[2].strip()
     if compare:
         parts.append(text(RIGHT, 755, compare.replace("数据对比于", "对比"), 20, fill=MUTED, anchor="end"))
-    columns = (58, 326, 576, 840, RIGHT)
+    column_width = (RIGHT - LEFT) / 4
+    has_changes = any(user.get(delta) for _, _, delta in rows if delta)
     for i, (label, value, delta) in enumerate(rows):
         col = i % 4
-        x, y = columns[col], 822 + (i // 4) * 110
-        available = columns[col + 1] - x - (12 if col < 3 else 0)
-        if i == 4:
-            parts.append(line(LEFT, y - 26, RIGHT))
+        x = LEFT + 2 + col * column_width
+        y = grid_top + (i // 4) * row_height + (33 if has_changes else 46)
+        available = int(column_width) - (14 if col < 3 else 2)
         parts.extend(
             (
                 text(x, y, label, 23, opacity=0.89),
-                headline(x, y + 41, value, fit_text(value, available, 34, 19, font_kind="torus-semibold")),
+                headline(x, y + 38, value, fit_text(value, available, 34, 19, font_kind="torus-semibold")),
                 change(x, y + 62, user.get(delta)),
             )
         )
-    parts.extend((line(LEFT, 1006, RIGHT), text(LEFT + 2, 1056, "成绩评级", 23, fill=MUTED)))
+    parts.append(text(LEFT + 2, 1056, "成绩评级", 23, fill=MUTED))
     for i, (key, rank, delta) in enumerate(
         (
             ("ssh", "XH", "xh_change"),

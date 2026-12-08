@@ -758,3 +758,40 @@ async def test_recommend_svg_raster_smoke():
     with Image.open(BytesIO(result)) as image:
         assert image.width == 1080
         assert image.height == 108 + 20 + (3 * (25 + 2 * 96 + 9) + 2 * 16) + 18 + 35
+
+
+@pytest.mark.parametrize("history", [(3492, 3828), (2, 9), (1123456, 1123457)])
+def test_profile_rank_arrow_is_centered_between_visible_digits(history):
+    import re
+    import xml.etree.ElementTree as ET
+    from nonebot_plugin_osubot.draw.info_svg import _trend
+    from nonebot_plugin_osubot.draw.svg_render import font_for_text
+
+    root = ET.fromstring(f"<svg>{_trend({'rank_history': history})}</svg>")
+    boxes = []
+    for rank in history:
+        node = next(n for n in root.iter("text") if n.text == f"#{rank:,}")
+        x, y = float(node.get("x")), float(node.get("y"))
+        font = font_for_text(node.text, int(node.get("font-size")), font_kind="torus-semibold")
+        left, top, right, bottom = font.getbbox(node.text, anchor="ls")
+        boxes.append((x + left, y + top, x + right, y + bottom))
+    arrow = next(n for n in root.iter("path") if n.get("stroke") == "#f3efef")
+    x, y, length = map(float, re.match(r"M([\d.]+) ([\d.]+)h([\d.]+)", arrow.get("d")).groups())
+    left, right = boxes
+    assert abs((x - left[2]) - (right[0] - x - length)) <= 2
+    assert abs(y - (min(left[1], right[1]) + max(left[3], right[3])) / 2) <= 1
+
+
+def test_profile_stat_rows_have_equal_padding_between_rules():
+    import re
+    import xml.etree.ElementTree as ET
+    from nonebot_plugin_osubot.draw.info_svg import _statistics
+
+    root = ET.fromstring(f"<svg>{_statistics({'statistics': {}})}</svg>")
+    rules = [float(m[1]) for n in root.iter("path") if (m := re.fullmatch(r"M56 ([\d.]+)H1066", n.get("d", "")))]
+    labels = [
+        float(next(n for n in root.iter("text") if n.text == label).get("y")) for label in ("游玩次数", "游玩时长")
+    ]
+    upper, middle, lower = rules
+    assert abs((middle - upper) - (lower - middle)) <= 1
+    assert abs((labels[0] - upper) - (labels[1] - middle)) <= 1
