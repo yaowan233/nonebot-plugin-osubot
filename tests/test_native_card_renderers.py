@@ -800,7 +800,7 @@ def test_profile_stat_rows_have_equal_padding_between_rules():
 @pytest.mark.parametrize(
     ("rank", "country_rank", "percent"), [(347614, 5462, 0.16), (12345678, 876543, None), (3, 2, 0.00001)]
 )
-def test_profile_ranks_are_centered_between_the_column_dividers(rank, country_rank, percent):
+def test_profile_ranks_align_with_their_headings_and_fit_between_dividers(rank, country_rank, percent):
     import xml.etree.ElementTree as ET
     from nonebot_plugin_osubot.draw.info_svg import build_info_svg
     from nonebot_plugin_osubot.draw.svg_render import font_for_text
@@ -818,12 +818,9 @@ def test_profile_ranks_are_centered_between_the_column_dividers(rank, country_ra
         for label in labels:
             node = next(n for n in root.iter() if n.tag.endswith("}text") and n.text == label)
             font = font_for_text(label, int(node.get("font-size")), font_kind=node.get("data-font"))
-            anchor = {"start": "ls", "middle": "ms", "end": "rs"}[node.get("text-anchor", "start")]
-            x0, _, x1, _ = font.getbbox(label, anchor=anchor)
-            x = float(node.get("x"))
-            margins = (x + x0 - left, right - x - x1)
-            assert min(margins) >= 11
-            assert abs(margins[0] - margins[1]) <= 2, (label, margins)
+            assert node.get("text-anchor") == "start"
+            assert node.get("x") == title.get("x")
+            assert float(node.get("x")) + font.getbbox(label, anchor="ls")[2] <= right - 11
 
 
 def test_profile_team_flag_sits_next_to_team_name():

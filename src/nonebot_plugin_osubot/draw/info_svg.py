@@ -78,11 +78,12 @@ def _identity(user):
             parts.append(fitted_text(meta_x, 269, team_name, 21, RIGHT - meta_x, fill=MUTED))
     rank = stats.get("global_rank")
     dividers = (432, 638, 839)
+    rank_padding = 12
     items = (
         (63, "表现分", metric(stats.get("pp"), 2), "pp_change"),
-        ((dividers[0] + dividers[1]) / 2, "全球排名", f"#{number(rank)}" if rank else "—", "rank_change"),
+        (dividers[0] + rank_padding, "全球排名", f"#{number(rank)}" if rank else "—", "rank_change"),
         (
-            (dividers[1] + dividers[2]) / 2,
+            dividers[1] + rank_padding,
             f"{country_name}排名" if country_name else "地区排名",
             f"#{number(stats['country_rank'])}" if stats.get("country_rank") else "—",
             "country_rank_change",
@@ -90,14 +91,11 @@ def _identity(user):
         (871, "准确率", metric(stats.get("hit_accuracy"), 2, "%"), "acc_change"),
     )
     for i, (x, label, value, key) in enumerate(items):
-        centered = i in (1, 2)
-        anchor = "middle" if centered else "start"
-        width = dividers[i] - dividers[i - 1] - 24 if centered else RIGHT - x
-        label_x = dividers[i - 1] + 12 if centered else x
-        parts.append(text(label_x, 352 if i == 0 else 365, label, 22, opacity=0.88))
+        width = dividers[i] - rank_padding - x if i in (1, 2) else RIGHT - x
+        parts.append(text(x, 352 if i == 0 else 365, label, 22, opacity=0.88))
         if key == "rank_change" and rank and stats.get("global_rank_percent") is not None:
             size = fit_text(value, width, 66, 12, font_kind="torus-bold")
-            parts.append(rank_text(x, 435, value, size, stats, font_kind="torus-bold", anchor=anchor))
+            parts.append(rank_text(x, 435, value, size, stats, font_kind="torus-bold"))
         elif i == 0:
             whole, dot, fraction = value.partition(".")
             integer_size = fit_text(whole, 256, 80, 32, font_kind="torus-bold")
@@ -111,10 +109,10 @@ def _identity(user):
         else:
             max_size = (62, 58, 60)[i - 1]
             size = fit_text(value, width, max_size, 12, font_kind="torus-semibold")
-            parts.append(headline(x, 435, value, size, anchor=anchor))
+            parts.append(headline(x, 435, value, size))
         if i:
             parts.append(f'<path d="M{dividers[i - 1]} 344v105" stroke="white" stroke-opacity=".25"/>')
-        parts.append(change(x, 455, user.get(key), anchor=anchor))
+        parts.append(change(x, 455, user.get(key)))
     level = stats.get("level") or {}
     pct = max(0, min(100, level.get("progress") or 0))
     parts.extend(
