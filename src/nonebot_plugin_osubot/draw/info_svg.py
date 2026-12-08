@@ -47,7 +47,6 @@ def _identity(user):
         f"{country_name} · {country}" if country_name else country,
         f"UID {user['id']}" if user.get("id") else None,
         f"加入于 {str(user['join_date'])[:10].replace('-', '.')}" if user.get("join_date") else None,
-        team.get("name"),
     ]
     parts = [
         photo(user.get("avatar_data"), LEFT, 135, 142, 142, 25, "player-avatar"),
@@ -59,9 +58,24 @@ def _identity(user):
             31,
         )[0],
         image(flag_uri(user.get("country_code")), LEFT + 169, 247, 30, 21, contain=True),
-        image(team.get("flag_data"), RIGHT - 40, 241, 40, 26, contain=True),
-        fitted_text(LEFT + 211, 269, "    |    ".join(filter(None, meta)), 21, 788, fill=MUTED),
     ]
+    team_name = team.get("name") or team.get("short_name")
+    team_flag = team.get("flag_data")
+    meta_x = LEFT + 211
+    meta_width = RIGHT - meta_x - (150 if team_name or team_flag else 0)
+    details = truncate_text("    |    ".join(filter(None, meta)), meta_width, 21)
+    if details:
+        parts.append(text(meta_x, 269, details, 21, fill=MUTED, font_kind="torus"))
+        meta_x += text_width(details, 21)
+    if team_name or team_flag:
+        if details:
+            parts.append(f'<path d="M{meta_x + 18} 251v20" stroke="white" stroke-opacity=".7"/>')
+            meta_x += 38
+        if team_flag:
+            parts.append(image(team_flag, meta_x, 248, 40, 26, contain=True))
+            meta_x += 48
+        if team_name:
+            parts.append(fitted_text(meta_x, 269, team_name, 21, RIGHT - meta_x, fill=MUTED))
     rank = stats.get("global_rank")
     items = (
         (63, "表现分", metric(stats.get("pp"), 2), "pp_change"),
@@ -74,11 +88,12 @@ def _identity(user):
         ),
         (871, "准确率", metric(stats.get("hit_accuracy"), 2, "%"), "acc_change"),
     )
+    dividers = (432, 638, 839)
     for i, (x, label, value, key) in enumerate(items):
-        size = fit_text(value, [368, 161, 165, 199][i], [80, 62, 58, 60][i], 27)
         parts.append(text(x, 352 if i == 0 else 365, label, 22, opacity=0.88))
         if key == "rank_change" and rank and stats.get("global_rank_percent") is not None:
-            parts.append(rank_text(x, 435, value, size + 4, stats, font_kind="torus-bold"))
+            size = fit_text(value, dividers[i] - x - 12, 66, 12, font_kind="torus-bold")
+            parts.append(rank_text(x, 435, value, size, stats, font_kind="torus-bold"))
         elif i == 0:
             whole, dot, fraction = value.partition(".")
             integer_size = fit_text(whole, 256, 80, 32, font_kind="torus-bold")
@@ -90,9 +105,12 @@ def _identity(user):
                 unit_x += font_width(dot + fraction, fraction_size, font_kind="torus-semibold")
             parts.append(text(unit_x + 9, 433, "pp", 30))
         else:
+            right = dividers[i] - 12 if i < len(dividers) else RIGHT
+            max_size = (62, 58, 60)[i - 1]
+            size = fit_text(value, right - x, max_size, 12, font_kind="torus-semibold")
             parts.append(headline(x, 435, value, size))
         if i:
-            parts.append(f'<path d="M{x - (45 if i == 1 else 32)} 344v105" stroke="white" stroke-opacity=".25"/>')
+            parts.append(f'<path d="M{dividers[i - 1]} 344v105" stroke="white" stroke-opacity=".25"/>')
         parts.append(change(x, 455, user.get(key)))
     level = stats.get("level") or {}
     pct = max(0, min(100, level.get("progress") or 0))

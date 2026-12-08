@@ -795,3 +795,38 @@ def test_profile_stat_rows_have_equal_padding_between_rules():
     upper, middle, lower = rules
     assert abs((middle - upper) - (lower - middle)) <= 1
     assert abs((labels[0] - upper) - (labels[1] - middle)) <= 1
+
+
+@pytest.mark.parametrize(
+    ("rank", "country_rank", "percent"), [(347614, 5462, 0.16), (12345678, 876543, None), (3, 2, 0.00001)]
+)
+def test_profile_ranks_fit_before_the_column_dividers(rank, country_rank, percent):
+    import xml.etree.ElementTree as ET
+    from nonebot_plugin_osubot.draw.info_svg import build_info_svg
+    from nonebot_plugin_osubot.draw.svg_render import font_for_text
+
+    stats = {"global_rank": rank, "country_rank": country_rank, "global_rank_percent": percent}
+    root = ET.fromstring(build_info_svg({"statistics": stats})[0])
+    for value, divider in ((rank, 638), (country_rank, 839)):
+        node = next(n for n in root.iter() if n.tag.endswith("}text") and n.text == f"#{value:,}")
+        font = font_for_text(node.text, int(node.get("font-size")), font_kind=node.get("data-font"))
+        assert float(node.get("x")) + font.getbbox(node.text)[2] <= divider - 12
+
+
+def test_profile_team_flag_sits_next_to_team_name():
+    import xml.etree.ElementTree as ET
+    from nonebot_plugin_osubot.draw.info_svg import build_info_svg
+
+    flag = _image_uri("#ff00aa")
+    user = {
+        "id": 40020112,
+        "country_code": "CN",
+        "join_date": "2026-06-24",
+        "team": {"name": "Carlotta", "flag_data": flag},
+    }
+    root = ET.fromstring(build_info_svg(user)[0])
+    icon = next(n for n in root.iter() if n.tag.endswith("}image") and flag in n.attrib.values())
+    name = next((n for n in root.iter() if n.text == "Carlotta"), None)
+    assert name is not None
+    assert 4 <= float(name.get("x")) - float(icon.get("x")) - float(icon.get("width")) <= 10
+    assert abs(float(name.get("y")) - 8 - float(icon.get("y")) - float(icon.get("height")) / 2) <= 2
