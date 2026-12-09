@@ -98,6 +98,7 @@ draw/
     components.py      # 通用 SVG 组件
     raster.py          # resvg + Pillow 编码
     models.py          # 共享 payload 类型
+  card_theme.py        # 玩家信息与单张成绩共用的设计系统（配色、舞台、页眉页脚、指标块）
   score_svg.py         # 单张成绩图（已迁移，后续下沉公共能力）
   bp_svg.py            # BP/成绩图片列表
   score_history_svg.py # 单谱面成绩历史

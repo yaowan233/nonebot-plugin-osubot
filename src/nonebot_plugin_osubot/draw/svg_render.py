@@ -11,13 +11,15 @@ from io import BytesIO
 from pathlib import Path
 from functools import lru_cache
 
-from PIL import Image, ImageColor, ImageDraw, ImageFont, ImageOps
+from PIL import Image, ImageChops, ImageColor, ImageDraw, ImageFilter, ImageFont, ImageOps
 from resvg_py import svg_to_bytes
 
 
 FONT_PATH = Path(__file__).parent.parent / "osufile" / "fonts" / "Torus Regular.otf"
 LATIN_FONT_PATH = Path(__file__).parent / "template_assets" / "torus-regular.woff"
 EXTRA_FONT_PATH = Path(__file__).parent / "template_assets" / "extra.woff"
+CARD_ASSETS = Path(__file__).with_name("player_card_assets")
+CARD_LABEL_CHARS = frozenset((CARD_ASSETS / "CardSans-coverage.txt").read_text("utf8"))
 FONT_FAMILY = "Source Han Sans SC"
 _thumbnail_locks: dict[Path, threading.Lock] = {}
 _thumbnail_locks_guard = threading.Lock()
@@ -40,44 +42,54 @@ def _font(path: Path, size: int) -> ImageFont.FreeTypeFont:
 
 def font_for_text(value: object, size: int, font_kind: str | None = None) -> ImageFont.FreeTypeFont:
     value = _xml_safe_text(value)
-    if font_kind == "extra":
+    if font_kind in {"torus", "torus-semibold", "torus-bold"} and all(ord(ch) < 256 or ch in "…–—" for ch in value):
+        filename = {
+            "torus": "Torus-Regular.otf",
+            "torus-semibold": "Torus-SemiBold.otf",
+            "torus-bold": "Torus-Bold.otf",
+        }[font_kind]
+        path = CARD_ASSETS / filename
+    elif font_kind == "torus" and CARD_LABEL_CHARS.issuperset(value):
+        path = CARD_ASSETS / "CardSans-Regular.ttf"
+    elif font_kind == "extra":
         path = EXTRA_FONT_PATH
     else:
         path = LATIN_FONT_PATH if str(value).isascii() else FONT_PATH
     return _font(path, size)
 
 
-def fit_text(value: object, max_width: int, start_size: int, min_size: int) -> int:
+def fit_text(value: object, max_width: int, start_size: int, min_size: int, *, font_kind: str | None = None) -> int:
     """Return the largest font size that fits a fixed SVG text slot."""
     text = _xml_safe_text(value)
-    font = font_for_text(text, start_size)
+    font = font_for_text(text, start_size, font_kind)
     width = font.getlength(text)
     if width <= max_width:
         return start_size
     # Font metrics scale linearly. Start at the projected size and only correct
     # rounding instead of opening the (large CJK) font once for every size.
     size = max(min_size, min(start_size, int(start_size * max_width / width)))
-    while size > min_size and font_for_text(text, size).getlength(text) > max_width:
+    while size > min_size and font_for_text(text, size, font_kind).getlength(text) > max_width:
         size -= 1
     return size
 
 
-def text_width(value: object, size: int) -> float:
+def text_width(value: object, size: int, *, font_kind: str | None = None) -> float:
     text = _xml_safe_text(value)
-    return font_for_text(text, size).getlength(text)
+    return font_for_text(text, size, font_kind).getlength(text)
 
 
-def truncate_text(value: object, max_width: float, size: int) -> str:
+def truncate_text(
+    value: object, max_width: float, size: int, *, font_kind: str | None = None, suffix: str = "…"
+) -> str:
     """Truncate a single line using the exact font metrics used by the renderer."""
     text = _xml_safe_text(value)
-    if text_width(text, size) <= max_width:
+    if text_width(text, size, font_kind=font_kind) <= max_width:
         return text
-    suffix = "…"
-    available = max(0, max_width - text_width(suffix, size))
+    available = max(0, max_width - text_width(suffix, size, font_kind=font_kind))
     low, high = 0, len(text)
     while low < high:
         middle = (low + high + 1) // 2
-        if text_width(text[:middle], size) <= available:
+        if text_width(text[:middle], size, font_kind=font_kind) <= available:
             low = middle
         else:
             high = middle - 1
@@ -147,7 +159,14 @@ def render_svg_jpeg(
 ) -> BytesIO:
     """Rasterize SVG geometry, then composite cached-font text and encode JPEG."""
     root = ElementTree.fromstring(svg)
-    text_specs: list[tuple[float, float, str, int, str, str, float, str | None, str | None, str | None]] = []
+    player_card = root.get("data-font") == "torus"
+    shade_markup = None
+    if background_data_uri and root.get("data-artwork-align") == "right":
+        shade = next((layer for layer in root if layer.get("data-role") == "score-artwork-shade"), None)
+        if shade is not None:
+            shade_markup = ElementTree.tostring(shade, encoding="unicode")
+            root.remove(shade)
+    text_specs = []
     for parent in root.iter():
         for child in list(parent):
             if child.tag.rsplit("}", 1)[-1] != "text":
@@ -163,7 +182,8 @@ def render_svg_jpeg(
                     float(child.attrib.get("opacity", 1)),
                     child.attrib.get("data-gradient-start"),
                     child.attrib.get("data-gradient-end"),
-                    child.attrib.get("data-font"),
+                    child.attrib.get("data-gradient-stops"),
+                    child.attrib.get("data-font") or root.get("data-font"),
                 )
             )
             parent.remove(child)
@@ -179,7 +199,13 @@ def render_svg_jpeg(
     with Image.open(BytesIO(png)) as image:
         geometry = image.convert("RGBA")
     if background_data_uri:
-        with Image.open(BytesIO(_fitted_background_jpeg(background_data_uri, width, height))) as background:
+        with Image.open(
+            BytesIO(
+                _fitted_background_jpeg(
+                    background_data_uri, width, height, root.get("data-artwork-align"), shade_markup
+                )
+            )
+        ) as background:
             composed = background.convert("RGBA")
         composed.alpha_composite(geometry)
         geometry.close()
@@ -187,37 +213,68 @@ def render_svg_jpeg(
         composed = geometry
     draw = ImageDraw.Draw(composed)
     anchors = {"start": "ls", "middle": "ms", "end": "rs"}
-    for x, y, value, size, fill, text_anchor, opacity, gradient_start, gradient_end, font_kind in text_specs:
+    for x, y, value, size, fill, text_anchor, opacity, gradient_start, gradient_end, stops, font_kind in text_specs:
         anchor = anchors.get(text_anchor, "ls")
         font = font_for_text(value, size, font_kind)
         if gradient_start and gradient_end:
-            mask = Image.new("L", composed.size, 0)
+            left, top, right, bottom = (round(v) for v in draw.textbbox((x, y), value, font=font, anchor=anchor))
+            if right <= left or bottom <= top:
+                continue
+            mask = Image.new("L", (right - left, bottom - top))
             ImageDraw.Draw(mask).text(
-                (x, y),
+                (x - left, y - top),
                 value,
                 font=font,
                 fill=round(255 * opacity),
                 anchor=anchor,
             )
             if bounds := mask.getbbox():
-                start = ImageColor.getrgb(gradient_start)
-                end = ImageColor.getrgb(gradient_end)
-                gradient = Image.new("RGB", (1, bounds[3] - bounds[1]))
-                gradient.putdata(
-                    [
-                        tuple(
-                            round(first + (last - first) * row / max(1, bounds[3] - bounds[1] - 1))
-                            for first, last in zip(start, end)
-                        )
-                        for row in range(bounds[3] - bounds[1])
-                    ]
-                )
-                gradient = gradient.resize((bounds[2] - bounds[0], bounds[3] - bounds[1]))
-                composed.paste(gradient, bounds[:2], mask.crop(bounds))
+                extent = (bounds[2] - bounds[0], bounds[3] - bounds[1])
+                origin = (left + bounds[0], top + bounds[1])
+                if stops:
+                    colours = [ImageColor.getrgb(c) for c in stops.split()]
+                    ramp = Image.new("RGB", (len(colours), 1))
+                    ramp.putdata(colours)
+                    # Project in glyph-height units: the same diagonal stays
+                    # gold longer on #1 and reaches violet on the wider #54.
+                    scale = (len(colours) - 1) / (1.88 * max(1, extent[1] - 1))
+                    gradient = ramp.transform(
+                        extent,
+                        Image.Transform.AFFINE,
+                        (0.32 * scale, scale, 0.5, 0, 0, 0.5),
+                        Image.Resampling.BILINEAR,
+                        fillcolor=colours[-1],
+                    )
+                    # The reference has a soft dark outline and a narrow highlight
+                    # along the inside of the large digits. Scale both with the type.
+                    radius = max(1, round(extent[1] / 25))
+                    pad = radius + 2
+                    padded = ImageOps.expand(mask, pad)
+                    edge = padded.filter(ImageFilter.MaxFilter(2 * radius + 1)).filter(ImageFilter.GaussianBlur(0.7))
+                    composed.paste((20, 14, 24, 255), (left - pad, top - pad + 1), edge.point(lambda v: round(v * 0.8)))
+                    if radius > 1:
+                        highlight = ImageChops.subtract(padded, ImageChops.offset(padded, radius, radius))
+                        highlight = highlight.crop(tuple(v + pad for v in bounds))
+                        gradient.paste((255, 244, 217), mask=highlight.point(lambda v: round(v * 0.33)))
+                else:
+                    vertical = Image.linear_gradient("L").resize((1, extent[1])).resize(extent)
+                    gradient = ImageOps.colorize(vertical, gradient_start, gradient_end)
+                composed.paste(gradient, origin, mask.crop(bounds))
                 gradient.close()
             mask.close()
             continue
         red, green, blue, alpha = ImageColor.getcolor(fill, "RGBA")
+        if player_card and opacity * alpha < 255:
+            # Blend each antialiased stroke into the underlying artwork.
+            # Writing RGBA directly would discard its alpha at JPEG encoding.
+            bounds = tuple(round(v) for v in draw.textbbox((x, y), value, font=font, anchor=anchor))
+            if bounds[2] > bounds[0] and bounds[3] > bounds[1]:
+                mask = Image.new("L", (bounds[2] - bounds[0], bounds[3] - bounds[1]))
+                ImageDraw.Draw(mask).text(
+                    (x - bounds[0], y - bounds[1]), value, font=font, fill=round(alpha * opacity), anchor=anchor
+                )
+                composed.paste((red, green, blue, 255), bounds, mask)
+            continue
         draw.text(
             (x, y),
             value,
@@ -225,7 +282,9 @@ def render_svg_jpeg(
             fill=(red, green, blue, round(alpha * opacity)),
             anchor=anchor,
         )
-    composed.convert("RGB").save(result, "JPEG", quality=quality)
+    # Preserve chroma on fine letters and rules against coloured card artwork.
+    jpeg_options = {"subsampling": 0} if player_card else {}
+    composed.convert("RGB").save(result, "JPEG", quality=quality, **jpeg_options)
     composed.close()
     result.seek(0)
     return result
@@ -252,16 +311,60 @@ async def render_svg_jpeg_async(
     )
 
 
+def trim_horizontal_bars(image):
+    # Test complete rows rather than a bounding box: JPEG ringing at one
+    # corner must not leave a black hairline through an extended banner.
+    rows = image.convert("L").resize((1, image.height), Image.Resampling.BOX).tobytes()
+    first = next((i for i, v in enumerate(rows) if v > 15), 0)
+    last = next((i for i in range(len(rows) - 1, -1, -1) if rows[i] > 15), len(rows) - 1)
+    if not (0 < first < image.height * 0.25 and 0 < image.height - last - 1 < image.height * 0.25):
+        return image
+    return image.crop((0, first + 1, image.width, max(first + 2, last)))
+
+
 @lru_cache(maxsize=32)
-def _fitted_background_jpeg(data_uri: str, width: int, height: int) -> bytes:
+def _fitted_background_jpeg(
+    data_uri: str, width: int, height: int, artwork_align: str | None = None, shade_markup: str | None = None
+) -> bytes:
     """Cache the full-canvas cover resize outside the SVG rasterizer."""
     encoded = data_uri.split(",", 1)[1]
     with Image.open(BytesIO(base64.b64decode(encoded))) as source:
-        fitted = ImageOps.fit(
-            source.convert("RGB"),
-            (width, height),
-            method=Image.Resampling.BILINEAR,
-        )
+        rgb = source.convert("RGB")
+        if artwork_align == "right":
+            # Reserve a quiet text column. Fade the same cover into the left
+            # edge of the sharp artwork, irrespective of the source aspect.
+            # Some covers contain encoded black cinema bars.
+            rgb = trim_horizontal_bars(rgb)
+            # Very saturated artwork otherwise competes with white score text
+            # even at low luminance. Scale all channels together to retain hue.
+            saturation = rgb.resize((32, 32), Image.Resampling.BOX).convert("HSV").getchannel("S")
+            mean_sat = sum(i * count for i, count in enumerate(saturation.histogram())) / (255 * 32 * 32)
+            gain = 0.94 - 0.26 * max(0, min(1, (mean_sat - 0.48) / 0.32))
+            rgb = rgb.point([round(v * gain) for v in range(256)] * 3)
+            lane = round(width * 0.7)
+            # Frame the right-hand image so background motifs near the edge
+            # survive in a landscape card, including on tall source covers.
+            viewport_h = min(height, max(round(height * 0.86), round(lane * rgb.height / rgb.width)))
+            art = ImageOps.fit(rgb, (lane, viewport_h), centering=(0.36, 0.36))
+            art = art.resize((lane, height), Image.Resampling.LANCZOS)
+            left = width - lane
+            # Extend the edge of the *same* background through the text area.
+            # A whole-image blur mixes skin, highlights and shadows into grey.
+            edge = art.crop((0, 0, max(1, lane // 14), height)).resize((24, 60)).filter(ImageFilter.GaussianBlur(3))
+            fitted = edge.resize((width, height), Image.Resampling.BILINEAR)
+            # Fade just the seam. Keep the main artwork at source colour.
+            fade = Image.new("L", (lane, 1))
+            fade.putdata([min(255, round(255 * x / max(1, lane * 0.065))) for x in range(lane)])
+            fitted.paste(art, (left, 0), fade.resize(art.size))
+        else:
+            fitted = ImageOps.fit(rgb, (width, height), method=Image.Resampling.BILINEAR)
+    if shade_markup:
+        # Both gradients use normalized coordinates. Rasterize the wash once
+        # per cached cover, independently of the score text and badges.
+        layer_svg = f'<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256">{shade_markup}</svg>'
+        with Image.open(BytesIO(render_svg_png(layer_svg, width=256, height=256))) as layer:
+            overlay = layer.convert("RGBA").resize(fitted.size, Image.Resampling.BILINEAR)
+        fitted.paste(overlay, (0, 0), overlay.getchannel("A"))
     output = BytesIO()
     try:
         fitted.save(output, "JPEG", quality=90)
