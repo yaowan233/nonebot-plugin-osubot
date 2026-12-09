@@ -174,12 +174,14 @@ def test_mania_score_judgements_show_yellow_rainbow_ratio():
             "ratio": "12.5 : 1",
             "judge_cols": 3,
             "judgements": [
-                {"label": "MAX / 彩 300", "value": 1250, "display": "1,250"},
+                {"label": "MAX", "value": 1250, "display": "1,250"},
                 {"label": "300", "value": 100, "display": "100"},
             ],
         }
     )
 
+    assert ">MAX</text>" in mania_svg
+    assert ">300</text>" in mania_svg
     assert 'data-role="mania-ratio"' in mania_svg
     assert ">黄彩比 12.5 : 1</text>" in mania_svg
     assert 'data-role="mania-ratio"' not in _render_judgements({"ratio": None})

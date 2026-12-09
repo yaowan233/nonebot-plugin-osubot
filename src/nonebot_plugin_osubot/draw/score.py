@@ -376,7 +376,7 @@ async def render_score_template(
         ratio = None
     else:
         judgements = [
-            ("MAX 300", stats.perfect),
+            ("MAX", stats.perfect),
             ("300", stats.great),
             ("200", stats.good),
             ("100", stats.ok),
