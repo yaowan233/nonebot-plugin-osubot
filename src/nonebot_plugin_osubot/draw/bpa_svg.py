@@ -12,23 +12,32 @@ from collections.abc import Iterable
 from io import BytesIO
 from typing import Any
 
-from .svg_components import fitted_text, image, text
-from .svg_render import escape_text, render_svg_jpeg_async, text_width
+from . import card_page as page
+from .player_card import fitted_text, grade as grade_icon, headline, fit_text, metric
+from .svg_components import text
+from .svg_render import render_svg_jpeg_async
 
 
-WIDTH = 1620
-HEIGHT = 1229
-INK = "#1c1c22"
-MUTED = "#8b8892"
-GRID = "#eae7e0"
-INDIGO = "#4f46e5"
-ROSE = "#e11d48"
-AMBER = "#d97706"
-TEAL = "#0d9488"
-VIOLET = "#7c3aed"
-SKY = "#0284c7"
-EMERALD = "#059669"
-PINK = "#db2777"
+WIDTH = page.WIDTH
+_COL = (page.CONTENT_WIDTH - 2 * page.GAP) // 3
+_LEFT = page.MARGIN
+_MIDDLE = _LEFT + _COL + page.GAP
+_RIGHT = _MIDDLE + _COL + page.GAP
+_CURVE_Y, _CURVE_HEIGHT = page.CONTENT_TOP + 194, 436
+_BARS_Y, _BARS_HEIGHT = _CURVE_Y + _CURVE_HEIGHT + page.GAP, 398
+_HIST_Y, _HIST_HEIGHT = _BARS_Y + _BARS_HEIGHT + page.GAP, 317
+HEIGHT = _HIST_Y + _HIST_HEIGHT + page.MARGIN
+INK = page.INK
+MUTED = page.DIM
+GRID = "#eae6ed"
+INDIGO = "#7062ce"
+ROSE = "#dd5781"
+AMBER = "#d58526"
+TEAL = page.TEAL
+VIOLET = "#9364c9"
+SKY = "#4592cb"
+EMERALD = "#199978"
+PINK = page.ACCENT
 GRADE_COLORS = {
     "XH": "#9edcec",
     "X": "#ffc83a",
@@ -52,6 +61,10 @@ def _value(value: object, default: float = 0.0) -> float:
 
 def _number(value: object, digits: int = 1) -> str:
     return f"{_value(value):,.{digits}f}"
+
+
+def _pp_tick(value: float) -> str:
+    return _number(value, 2).rstrip("0").rstrip(".")
 
 
 def _percent(value: float) -> str:
@@ -85,7 +98,7 @@ def _axis_scale(values: list[float], target_intervals: int = 5) -> tuple[float, 
         padding = max(abs(minimum) * 0.1, 1)
         minimum -= padding
         maximum += padding
-    step = _nice_step((maximum - minimum) / target_intervals)
+    step = max(0.01, _nice_step((maximum - minimum) / target_intervals))
     lower = math.floor(minimum / step) * step
     upper = math.ceil(maximum / step) * step
     ticks = [lower + index * step for index in range(round((upper - lower) / step) + 1)]
@@ -93,7 +106,7 @@ def _axis_scale(values: list[float], target_intervals: int = 5) -> tuple[float, 
 
 
 def _count_scale(maximum: float, target_intervals: int = 4) -> tuple[float, list[float]]:
-    step = _nice_step(maximum / target_intervals)
+    step = max(1, _nice_step(maximum / target_intervals))
     upper = max(step, math.ceil(maximum / step) * step)
     ticks = [index * step for index in range(round(upper / step) + 1)]
     return upper, ticks
@@ -118,54 +131,40 @@ def _polyline(points: Iterable[tuple[float, float]]) -> str:
 
 def _card(x: float, y: float, width: float, height: float, number: str, title: str, color: str, hint: str = "") -> str:
     parts = [
-        f'<rect x="{x}" y="{y}" width="{width}" height="{height}" rx="12" fill="#ffffff" stroke="#ddd9cf"/>',
-        f'<rect x="{x + 16}" y="{y + 15}" width="18" height="18" rx="5" fill="{color}"/>',
-        text(x + 25, y + 28, number, 10, anchor="middle", weight=600),
-        text(x + 43, y + 29, title, 13, fill=INK, weight=600),
+        page.panel(x, y, width, height),
+        f'<rect x="{x + 24}" y="{y + 20}" width="36" height="30" rx="10" fill="{color}" fill-opacity=".13"/>',
+        headline(x + 42, y + 41, number, 16, anchor="middle", fill=color),
+        headline(x + 74, y + 43, title, 22, fill=INK),
     ]
     if hint:
-        parts.append(fitted_text(x + width - 16, y + 28, hint, 10, width * 0.45, fill=MUTED, anchor="end"))
+        parts.append(fitted_text(x + width - 24, y + 41, hint, 16, width * 0.5, fill=MUTED, anchor="end"))
     return "".join(parts)
 
 
 def _empty(x: float, y: float, width: float, height: float) -> str:
-    return text(x + width / 2, y + height / 2 + 4, "暂无数据", 11, fill=MUTED, anchor="middle")
+    return text(x + width / 2, y + height / 2 + 6, "暂无数据", 18, fill=MUTED, anchor="middle")
 
 
 def _header(data: dict[str, Any]) -> str:
-    username = str(data.get("username") or data.get("name") or "osu! 玩家")
-    avatar = data.get("avatar_data")
-    user_id = str(data.get("user_id") or "")
-    source = str(data.get("source_label") or "")
-    mode = str(data.get("mode_label") or "osu! 模式")
-    mode_icon = str(data.get("mode_icon") or "")
     stats = data.get("stats") or {}
-    meta = " · ".join(
-        value for value in (f"UID {user_id}" if user_id else "", source, "" if mode_icon else mode) if value
+    user_id = data.get("user_id")
+    meta = "   ·   ".join(filter(None, (f"UID {user_id}" if user_id else "", data.get("source_label"))))
+    banner = page.header(
+        data.get("username") or data.get("name") or "osu! 玩家",
+        meta,
+        data.get("avatar_data"),
+        mode=data.get("mode_label") or "osu! 模式",
+        mode_icon=data.get("mode_icon") or "",
+        stamp=data.get("generated_on") or datetime.date.today().isoformat(),
     )
-    icon_x = min(149 + text_width(username, 30) + 12, 940)
-    parts = [
-        '<g data-role="bpa-header">',
-        '<defs><clipPath id="bpa-avatar"><rect x="55" y="60" width="76" height="76" rx="12"/></clipPath></defs>',
-        '<rect x="55" y="60" width="76" height="76" rx="12" fill="#e7e4dc"/>',
-        text(93, 111, username[:1].upper(), 27, fill=INDIGO, anchor="middle", weight=600) if not avatar else "",
-        image(str(avatar or ""), 55, 60, 76, 76, clip="bpa-avatar"),
-        text(149, 70, "BEST PERFORMANCE ANALYSIS", 11, fill=INDIGO, weight=600),
-        fitted_text(149, 115, username, 30, 770, fill=INK, weight=600),
-        (
-            f'<text data-role="bpa-mode-icon" data-font="extra" x="{icon_x:.2f}" y="115" '
-            f'font-size="30" font-weight="400" text-anchor="start" fill="{INDIGO}">{escape_text(mode_icon)}</text>'
-            if mode_icon
-            else ""
-        ),
-        fitted_text(149, 137, meta, 11, 770, fill="#85828a"),
-        text(1566, 72, "加权 PP", 10, fill="#85828a", anchor="end"),
-        text(1566, 115, _number(stats.get("weighted_pp"), 1), 38, fill=INDIGO, anchor="end", weight=600),
-        text(1566, 137, f"raw 合计  {_number(stats.get('total_pp'), 1)}", 12, fill="#85828a", anchor="end"),
-        '<line x1="54" y1="164" x2="1566" y2="164" stroke="#1c1c22" stroke-width="2"/>',
-        "</g>",
+    count = int(_value(stats.get("bp_count")))
+    facts = [
+        ("主页总 PP", metric(stats.get("profile_pp"), 2)),
+        ("本次加权 PP", _number(stats.get("weighted_pp"), 2)),
+        ("单曲 PP 合计", _number(stats.get("total_pp"), 2)),
     ]
-    return "".join(parts)
+    summary = page.summary("BP 分析", f"最佳成绩   ·   共 {count} 项", facts)
+    return f'<g data-role="bpa-header">{banner}{summary}</g>'
 
 
 def _kpis(data: dict[str, Any]) -> str:
@@ -175,31 +174,13 @@ def _kpis(data: dict[str, Any]) -> str:
     ]
     average_length = sum(lengths) / len(lengths) if lengths else 0
     values = [
-        ("BP 数量", f"{int(_value(stats.get('bp_count')))}", "张", INK),
-        ("平均准确率", _number(stats.get("avg_acc"), 2), "%", EMERALD),
-        ("平均星数", _number(stats.get("avg_stars"), 2), "★", AMBER),
-        ("平均 BPM", _number(stats.get("avg_bpm"), 1), "", PINK),
-        ("平均时长", _duration(average_length), "", INDIGO),
-        ("主力 Mod", _category_label(stats.get("top_mod")), "", INK),
+        ("平均准确率", _number(stats.get("avg_acc"), 2) + "%", TEAL),
+        ("平均星数", "★ " + _number(stats.get("avg_stars"), 2), AMBER),
+        ("平均 BPM", _number(stats.get("avg_bpm"), 1), PINK),
+        ("平均时长", _duration(average_length), INDIGO),
+        ("主力 Mod", _category_label(stats.get("top_mod")), INK),
     ]
-    x, y, width, height = 54.0, 184.0, 1512.0, 72.0
-    cell_width = width / len(values)
-    parts = [
-        '<g data-role="bpa-kpis">',
-        f'<rect x="{x}" y="{y}" width="{width}" height="{height}" rx="12" fill="#ffffff" stroke="#ddd9cf"/>',
-    ]
-    for index, (label, value, suffix, color) in enumerate(values):
-        left = x + index * cell_width
-        if index:
-            parts.append(f'<line x1="{left}" y1="{y}" x2="{left}" y2="{y + height}" stroke="#eeeae1"/>')
-        parts.extend(
-            [
-                text(left + 18, y + 26, label, 10, fill=MUTED),
-                fitted_text(left + 18, y + 54, f"{value}{suffix}", 20, cell_width - 36, fill=color, weight=600),
-            ]
-        )
-    parts.append("</g>")
-    return "".join(parts)
+    return f'<g data-role="bpa-kpis">{page.metrics(values)}</g>'
 
 
 def _star_points(data: dict[str, Any]) -> list[tuple[float, float]]:
@@ -230,24 +211,16 @@ def _insights(data: dict[str, Any]) -> str:
         (AMBER, f"难度区间  {star_range}"),
     ]
     parts = ['<g data-role="bpa-insights">']
-    cursor = 58.0
-    widths = (275, 285, 260)
-    for index, ((color, label), width) in enumerate(zip(items, widths)):
-        if index:
-            parts.append(f'<line x1="{cursor - 18}" y1="273" x2="{cursor - 18}" y2="289" stroke="#d8d4ca"/>')
-        parts.extend(
-            [
-                f'<circle cx="{cursor}" cy="281" r="3" fill="{color}"/>',
-                fitted_text(cursor + 12, 285, label, 12, width - 12, fill="#4a4855", weight=600),
-            ]
-        )
-        cursor += width + 20
+    baseline = _CURVE_Y - 33
+    for x, (color, label) in zip((_LEFT, _MIDDLE, _RIGHT), items):
+        parts.append(f'<circle cx="{x + 27}" cy="{baseline - 6}" r="6" fill="{color}"/>')
+        parts.append(fitted_text(x + 44, baseline, label, 18, _COL - 48, fill=MUTED))
     parts.append("</g>")
     return "".join(parts)
 
 
 def _curve(data: dict[str, Any]) -> str:
-    x, y, width, height = 54.0, 306.0, 1004.0, 327.0
+    x, y, width, height = _LEFT, _CURVE_Y, 2 * _COL + page.GAP, _CURVE_HEIGHT
     parts = [
         '<g data-role="bpa-pp-curve">',
         _card(x, y, width, height, "01", "PP 价值曲线", INDIGO, "阴影为 Top 10 区间"),
@@ -257,7 +230,7 @@ def _curve(data: dict[str, Any]) -> str:
         parts.extend([_empty(x, y + 40, width, height - 40), "</g>"])
         return "".join(parts)
 
-    left, right, top, bottom = x + 62, x + width - 42, y + 68, y + height - 43
+    left, right, top, bottom = x + 78, x + width - 126, y + 100, y + height - 55
     lower, upper, ticks = _axis_scale(values)
     count = len(values)
 
@@ -269,14 +242,14 @@ def _curve(data: dict[str, Any]) -> str:
 
     top_ten_end = px(min(9, count - 1))
     parts.append(
-        f'<rect x="{left}" y="{top}" width="{max(0, top_ten_end - left):.2f}" height="{bottom - top}" fill="#4f46e5" opacity=".07"/>'
+        f'<rect x="{left}" y="{top}" width="{max(0, top_ten_end - left):.2f}" height="{bottom - top}" fill="{INDIGO}" opacity=".08"/>'
     )
     for tick in reversed(ticks):
         row_y = py(tick)
         parts.extend(
             [
                 f'<line x1="{left}" y1="{row_y:.2f}" x2="{right}" y2="{row_y:.2f}" stroke="{GRID}"/>',
-                text(left - 11, row_y + 4, _number(tick, 0), 10, fill=MUTED, anchor="end"),
+                text(left - 13, row_y + 5, _pp_tick(tick), 16, role="pp-tick", fill=MUTED, anchor="end"),
             ]
         )
     points = [(px(index), py(value)) for index, value in enumerate(values)]
@@ -285,7 +258,7 @@ def _curve(data: dict[str, Any]) -> str:
         [
             f'<defs><linearGradient id="bpa-curve-area" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="{INDIGO}" stop-opacity=".22"/><stop offset="1" stop-color="{INDIGO}" stop-opacity=".01"/></linearGradient></defs>',
             f'<path d="M{points[0][0]:.2f},{bottom:.2f} L{point_string.replace(" ", " L")} L{points[-1][0]:.2f},{bottom:.2f} Z" fill="url(#bpa-curve-area)"/>',
-            f'<polyline points="{point_string}" fill="none" stroke="{INDIGO}" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>',
+            f'<polyline points="{point_string}" fill="none" stroke="{INDIGO}" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>',
         ]
     )
     average = sum(values) / count
@@ -293,37 +266,32 @@ def _curve(data: dict[str, Any]) -> str:
     parts.extend(
         [
             f'<line x1="{left}" y1="{average_y:.2f}" x2="{right}" y2="{average_y:.2f}" stroke="#b8b5bd" stroke-dasharray="5 4"/>',
-            text(right + 8, average_y + 4, f"均 {_number(average, 1)}", 9, fill=MUTED),
+            text(right + 13, average_y + 6, f"均 {_number(average, 2)}", 16, fill=MUTED),
         ]
     )
     label_indices = _sample_indices(count, 10)
     for index in sorted(label_indices):
-        parts.append(text(px(index), bottom + 22, index + 1, 9, fill=MUTED, anchor="middle"))
+        parts.append(text(px(index), bottom + 32, index + 1, 16, fill=MUTED, anchor="middle"))
     anchors = sorted({0, count // 4, count // 2, count - 1})
-    for anchor_index, index in enumerate(anchors):
+    for index in anchors:
         point_x, point_y = points[index]
+        # BP is ordered by descending PP. Keep labels above the outgoing segment.
+        label = f"#{index + 1} · {_number(values[index], 2)}"
+        label_y = point_y - 12
+        if abs(label_y - (average_y + 6)) < 22:
+            label_y = average_y - 18
         parts.extend(
             [
-                f'<circle cx="{point_x:.2f}" cy="{point_y:.2f}" r="4" fill="{INDIGO}" stroke="#fff" stroke-width="2"/>',
-                text(
-                    point_x + (10 if anchor_index == 0 else 0),
-                    max(top + 12, point_y - 10),
-                    f"#{index + 1} · {_number(values[index], 0)}",
-                    10,
-                    fill=INK,
-                    anchor="start" if anchor_index == 0 else "middle",
-                    weight=600,
-                ),
+                f'<circle cx="{point_x:.2f}" cy="{point_y:.2f}" r="6" fill="{INDIGO}" stroke="#fff" stroke-width="2"/>',
+                text(point_x + 8, label_y, label, fit_text(label, 102, 16, 12), fill=INK, role="bp-value"),
             ]
         )
-    weighted = [value * 0.95**index for index, value in enumerate(values)]
-    share = sum(weighted[:10]) / sum(weighted) if sum(weighted) else 0
-    parts.extend([text(left + 24, bottom - 14, f"Top 10 · {_percent(share)}", 10, fill=INDIGO, weight=600), "</g>"])
+    parts.append("</g>")
     return "".join(parts)
 
 
 def _grade(data: dict[str, Any]) -> str:
-    x, y, width, height = 1072.0, 306.0, 494.0, 327.0
+    x, y, width, height = _RIGHT, _CURVE_Y, _COL, _CURVE_HEIGHT
     counts = dict.fromkeys(GRADE_ORDER, 0)
     for series in data.get("star_scatter") or []:
         if isinstance(series, dict) and str(series.get("name")) in counts:
@@ -334,8 +302,8 @@ def _grade(data: dict[str, Any]) -> str:
         '<g data-role="bpa-grade">',
         _card(x, y, width, height, "02", "评级构成", ROSE, f"S/SS {_percent(s_count / total if total else 0)}"),
     ]
-    bar_x, bar_y, bar_width, bar_height = x + 16, y + 55, width - 32, 26
-    parts.append(f'<rect x="{bar_x}" y="{bar_y}" width="{bar_width}" height="{bar_height}" rx="7" fill="#f0ede5"/>')
+    bar_x, bar_y, bar_width, bar_height = x + 25, y + 76, width - 50, 21
+    parts.append(f'<rect x="{bar_x}" y="{bar_y}" width="{bar_width}" height="{bar_height}" rx="7" fill="#f0edf3"/>')
     cursor = bar_x
     for grade in GRADE_ORDER:
         count = counts[grade]
@@ -345,21 +313,22 @@ def _grade(data: dict[str, Any]) -> str:
                 f'<rect x="{cursor:.2f}" y="{bar_y}" width="{segment:.2f}" height="{bar_height}" fill="{GRADE_COLORS[grade]}"/>'
             )
             cursor += segment
-    row_y = y + 109
+    row_y = y + 139
     for index, grade in enumerate(GRADE_ORDER):
-        baseline = row_y + index * 26
+        baseline = row_y + index * 38
         opacity = 1 if counts[grade] else 0.42
         parts.extend(
             [
-                f'<line x1="{x + 16}" y1="{baseline - 14}" x2="{x + width - 16}" y2="{baseline - 14}" stroke="#f0ede5"/>',
-                f'<rect x="{x + 17}" y="{baseline - 8}" width="9" height="9" rx="3" fill="{GRADE_COLORS[grade]}" opacity="{opacity}"/>',
-                text(x + 35, baseline, grade, 12, fill=INK, weight=600, opacity=opacity),
-                text(x + 123, baseline, f"{counts[grade]} 张", 12, fill="#4a4855", anchor="end", opacity=opacity),
+                f'<line x1="{x + 25}" y1="{baseline + 12}" x2="{x + width - 25}" y2="{baseline + 12}" stroke="#f0edf3"/>'
+                if index < 7
+                else "",
+                f'<g data-grade="{grade}" opacity="{opacity}">{grade_icon(grade, x + 25, baseline - 17, 43)}</g>',
+                text(x + 199, baseline, f"{counts[grade]} 张", 18, fill=INK, anchor="end", opacity=opacity),
                 text(
-                    x + width - 17,
+                    x + width - 25,
                     baseline,
                     _percent(counts[grade] / total if total else 0),
-                    12,
+                    18,
                     fill=MUTED,
                     anchor="end",
                     opacity=opacity,
@@ -371,7 +340,7 @@ def _grade(data: dict[str, Any]) -> str:
 
 
 def _star_efficiency(data: dict[str, Any]) -> str:
-    x, y, width, height = 54.0, 647.0, 494.0, 286.0
+    x, y, width, height = _LEFT, _BARS_Y, _COL, _BARS_HEIGHT
     parts = ['<g data-role="bpa-star-efficiency">', _card(x, y, width, height, "03", "星数效率", AMBER, "0.5★ 分桶")]
     buckets: defaultdict[float, list[float]] = defaultdict(list)
     for star, pp in _star_points(data):
@@ -382,7 +351,7 @@ def _star_efficiency(data: dict[str, Any]) -> str:
     keys = sorted(buckets)
     counts = [len(buckets[key]) for key in keys]
     averages = [sum(buckets[key]) / len(buckets[key]) for key in keys]
-    left, right, top, bottom = x + 60, x + width - 28, y + 76, y + height - 37
+    left, right, top, bottom = x + 60, x + width - 72, y + 124, y + height - 54
     count_max, count_ticks = _count_scale(max(counts))
     pp_low, pp_high, pp_ticks = _axis_scale(averages, 4)
     slot = (right - left) / len(keys)
@@ -393,12 +362,12 @@ def _star_efficiency(data: dict[str, Any]) -> str:
         parts.extend(
             [
                 f'<line x1="{left}" y1="{row_y:.2f}" x2="{right}" y2="{row_y:.2f}" stroke="{GRID}"/>',
-                text(left - 8, row_y + 4, _number(tick, 0), 9, fill=MUTED, anchor="end"),
+                text(left - 11, row_y + 5, _number(tick, 0), 15, role="count-tick", fill=MUTED, anchor="end"),
             ]
         )
     for tick in pp_ticks:
         row_y = bottom - (tick - pp_low) / max(pp_high - pp_low, 1e-9) * (bottom - top)
-        parts.append(text(right + 8, row_y + 4, _number(tick, 0), 9, fill=MUTED))
+        parts.append(text(right + 10, row_y + 5, _pp_tick(tick), 15, role="pp-tick", fill=MUTED))
     for index, (key, count, average) in enumerate(zip(keys, counts, averages)):
         center = left + slot * (index + 0.5)
         bar_height = (bottom - top) * count / count_max
@@ -407,7 +376,7 @@ def _star_efficiency(data: dict[str, Any]) -> str:
             f'<rect x="{center - slot * 0.27:.2f}" y="{bottom - bar_height:.2f}" width="{slot * 0.54:.2f}" height="{bar_height:.2f}" rx="4" fill="{color}"/>'
         )
         if index in _sample_indices(len(keys), 8):
-            parts.append(text(center, bottom + 20, f"{key:.1f}★", 9, fill=MUTED, anchor="middle"))
+            parts.append(text(center, bottom + 33, f"{key:.1f}★", 15, fill=MUTED, anchor="middle"))
         ratio = (average - pp_low) / max(pp_high - pp_low, 1e-9)
         line_points.append((center, bottom - ratio * (bottom - top)))
     parts.append(
@@ -420,13 +389,13 @@ def _star_efficiency(data: dict[str, Any]) -> str:
     max_pp_index = averages.index(max(averages))
     parts.extend(
         [
-            text(left, y + 63, "数量", 9, fill=MUTED),
-            text(right, y + 63, "平均 PP", 9, fill=MUTED, anchor="end"),
+            text(left, y + 84, "数量", 16, fill=MUTED),
+            text(right, y + 84, "平均 PP", 16, fill=MUTED, anchor="end"),
             text(
                 line_points[max_pp_index][0],
-                max(top + 10, line_points[max_pp_index][1] - 9),
+                line_points[max_pp_index][1] - 13,
                 _number(averages[max_pp_index], 1),
-                9,
+                16,
                 fill=INK,
                 anchor="middle",
             ),
@@ -450,7 +419,7 @@ def _horizontal_bars(
     labels_left_aligned: bool = False,
     adaptive_bar_max_height: float | None = None,
 ) -> str:
-    y, width, height = 647.0, 494.0, 286.0
+    y, width, height = _BARS_Y, _COL, _BARS_HEIGHT
     parts = [f'<g data-role="{role}">', _card(x, y, width, height, number, title, color)]
     rows = [
         row
@@ -463,33 +432,33 @@ def _horizontal_bars(
         return "".join(parts)
     total = sum(_value(row.get("value")) for row in rows)
     maximum = max(_value(row.get("value")) for row in rows)
-    row_height = 204 / len(rows)
-    bar_height = (
-        min(adaptive_bar_max_height, max(16.0, row_height - 16.0)) if adaptive_bar_max_height is not None else 16.0
-    )
-    top = y + 67
-    label_x = x + 24 if labels_left_aligned else x + 108
-    bar_left = x + 68 if labels_left_aligned else x + 116
-    bar_max_width = width - (178 if labels_left_aligned else 212)
+    row_height = (height - 92) / len(rows)
+    bar_height = min(adaptive_bar_max_height or 21, max(15, row_height * 0.55))
+    top = y + 69 + row_height / 2
+    label_x = x + 24 if labels_left_aligned else x + 173
+    bar_left = x + 113 if labels_left_aligned else x + 188
+    bar_max_width = width - (bar_left - x) - (179 if percentage else 111)
     for index, row in enumerate(rows):
         baseline = top + index * row_height
         value = _value(row.get("value"))
         fill = color if index == 0 else soft
         bar_width = bar_max_width * value / maximum if maximum else 0
         label = f"{_number(value, 1)} · {_percent(value / total if total else 0)}" if percentage else _number(value, 1)
+        name = _category_label(row.get("name"))
+        available = 78 if labels_left_aligned else 154
         parts.extend(
             [
                 fitted_text(
                     label_x,
-                    baseline + 4,
-                    _category_label(row.get("name")),
-                    11,
-                    38 if labels_left_aligned else 90,
+                    baseline + 5,
+                    name,
+                    fit_text(name, available, 17, 13),
+                    available,
                     fill=INK,
                     anchor="start" if labels_left_aligned else "end",
                 ),
-                f'<rect x="{bar_left}" y="{baseline - bar_height / 2 - 1:.2f}" width="{bar_width:.2f}" height="{bar_height:.2f}" rx="4" fill="{fill}"/>',
-                fitted_text(bar_left + bar_width + 7, baseline + 4, label, 10, 92, fill=MUTED),
+                f'<rect data-role="contribution-bar" x="{bar_left}" y="{baseline - bar_height / 2 - 1:.2f}" width="{bar_width:.2f}" height="{bar_height:.2f}" rx="5" fill="{fill}"/>',
+                text(x + width - 24, baseline + 5, label, 16, fill=MUTED, anchor="end"),
             ]
         )
     parts.append("</g>")
@@ -558,12 +527,12 @@ def _mini_histogram(
     counts: list[int],
     highlight: int,
 ) -> str:
-    y, width, height = 947.0, 494.0, 216.0
+    y, width, height = _HIST_Y, _COL, _HIST_HEIGHT
     parts = [f'<g data-role="{role}">', _card(x, y, width, height, number, title, color, hint)]
     if not labels:
         parts.extend([_empty(x, y + 38, width, height - 38), "</g>"])
         return "".join(parts)
-    left, right, top, bottom = x + 48, x + width - 18, y + 61, y + height - 40
+    left, right, top, bottom = x + 62, x + width - 29, y + 85, y + height - 54
     maximum, ticks = _count_scale(max(counts))
     slot = (right - left) / len(labels)
     for tick in reversed(ticks):
@@ -571,20 +540,20 @@ def _mini_histogram(
         parts.extend(
             [
                 f'<line x1="{left}" y1="{row_y:.2f}" x2="{right}" y2="{row_y:.2f}" stroke="{GRID}"/>',
-                text(left - 9, row_y + 4, _number(tick, 0), 9, fill=MUTED, anchor="end"),
+                text(left - 11, row_y + 5, _number(tick, 0), 15, role="count-tick", fill=MUTED, anchor="end"),
             ]
         )
-    label_indices = _sample_indices(len(labels), 10)
+    label_indices = _sample_indices(len(labels), 7 if len(labels[0]) > 4 else 10)
     for index, (label, count) in enumerate(zip(labels, counts)):
         center = left + slot * (index + 0.5)
         bar_height = (bottom - top) * count / maximum
         fill = color if index == highlight else soft
-        bar_width = max(3, slot * 0.58)
+        bar_width = min(85, slot * 0.58)
         parts.append(
             f'<rect x="{center - bar_width / 2:.2f}" y="{bottom - bar_height:.2f}" width="{bar_width:.2f}" height="{bar_height:.2f}" rx="3" fill="{fill}"/>'
         )
         if index in label_indices:
-            parts.append(fitted_text(center, bottom + 19, label, 9, max(34, slot * 1.7), fill=MUTED, anchor="middle"))
+            parts.append(text(center, bottom + 33, label, 15, fill=MUTED, anchor="middle"))
     parts.append("</g>")
     return "".join(parts)
 
@@ -596,18 +565,14 @@ def build_bpa_svg(data: dict[str, Any]) -> str:
     time_highlight = time_counts.index(max(time_counts)) if time_counts else -1
     acc_labels, acc_counts, acc_highlight = _acc_histogram(list(data.get("acc_ls") or []))
     bpm_labels, bpm_counts, bpm_highlight, bpm_hint = _bpm_histogram(list(data.get("bpm_ls") or []))
-    generated_on = str(data.get("generated_on") or datetime.date.today().isoformat())
-    return f"""<svg xmlns="http://www.w3.org/2000/svg" width="{WIDTH}" height="{HEIGHT}" viewBox="0 0 {WIDTH} {HEIGHT}">
-<rect width="{WIDTH}" height="{HEIGHT}" fill="#e9e6df"/>
-<rect x="24" y="24" width="1572" height="1181" rx="18" fill="#f5f3ee" stroke="#ddd9cf"/>
-{_header(data)}{_kpis(data)}{_insights(data)}{_curve(data)}{_grade(data)}{_star_efficiency(data)}
-{_horizontal_bars(data, role="bpa-mod-contribution", x=562, number="04", title="Mod 贡献", color=TEAL, soft="#a7dcd7", key="mod_pp_ls", percentage=True, labels_left_aligned=True, adaptive_bar_max_height=32)}
-{_horizontal_bars(data, role="bpa-mapper-preference", x=1072, number="05", title="Mapper 偏好", color=VIOLET, soft="#d3c3f0", key="mapper_pp_ls", percentage=False)}
-{_mini_histogram(role="bpa-time-distribution", x=54, number="06", title="BP 时间分布", color=SKY, soft="#b3d9ef", hint="按季度统计", labels=time_labels, counts=time_counts, highlight=time_highlight)}
-{_mini_histogram(role="bpa-acc-distribution", x=562, number="07", title="ACC 分布", color=EMERALD, soft="#a9dcc7", hint="0.5% 分桶", labels=acc_labels, counts=acc_counts, highlight=acc_highlight)}
-{_mini_histogram(role="bpa-bpm-distribution", x=1072, number="08", title="BPM 分布", color=PINK, soft="#f0b8d2", hint=bpm_hint, labels=bpm_labels, counts=bpm_counts, highlight=bpm_highlight)}
-{text(56, 1192, "OSUBOT · BP ANALYSIS", 10, fill="#a3a0a8")}{text(1564, 1192, generated_on, 10, fill="#a3a0a8", anchor="end")}
-</svg>"""
+    body = f"""{_header(data)}{_kpis(data)}{_insights(data)}{_curve(data)}{_grade(data)}{_star_efficiency(data)}
+{_horizontal_bars(data, role="bpa-mod-contribution", x=_MIDDLE, number="04", title="Mod 贡献", color=TEAL, soft="#a7dcd7", key="mod_pp_ls", percentage=True, labels_left_aligned=True, adaptive_bar_max_height=32)}
+{_horizontal_bars(data, role="bpa-mapper-preference", x=_RIGHT, number="05", title="Mapper 偏好", color=VIOLET, soft="#d3c3f0", key="mapper_pp_ls", percentage=False)}
+{_mini_histogram(role="bpa-time-distribution", x=_LEFT, number="06", title="BP 时间分布", color=SKY, soft="#b3d9ef", hint="按季度统计", labels=time_labels, counts=time_counts, highlight=time_highlight)}
+{_mini_histogram(role="bpa-acc-distribution", x=_MIDDLE, number="07", title="ACC 分布", color=EMERALD, soft="#a9dcc7", hint="0.5% 分桶", labels=acc_labels, counts=acc_counts, highlight=acc_highlight)}
+{_mini_histogram(role="bpa-bpm-distribution", x=_RIGHT, number="08", title="BPM 分布", color=PINK, soft="#f0b8d2", hint=bpm_hint, labels=bpm_labels, counts=bpm_counts, highlight=bpm_highlight)}
+"""
+    return page.compose(HEIGHT, body)
 
 
 async def render_bpa_svg(data: dict[str, Any]) -> BytesIO:

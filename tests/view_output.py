@@ -555,6 +555,7 @@ async def test_bpa_real_ctb(app: App):
 
     score_ls = [cal_score_info(True, score) for score in score_ls]
     data = await build_bpa_data(score_ls, "osu")
+    data["stats"]["profile_pp"] = user.statistics.pp if user.statistics else None
 
     json_path = OUT / "bpa_real_ctb.json"
     json_path.write_text(json.dumps({"name": "3162675 fruits 模式", **data}, ensure_ascii=False), encoding="utf-8")

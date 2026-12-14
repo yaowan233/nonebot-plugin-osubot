@@ -1480,8 +1480,6 @@ async def get_seasonal_bg() -> Optional[dict]:
 def _recommend_target(target: str | None) -> str:
     value = (target or "mixed").strip().lower()
     aliases = {
-        "farm": "farm",
-        "pp": "farm",
         "mixed": "mixed",
         "mix": "mixed",
         "all": "mixed",
@@ -1489,8 +1487,6 @@ def _recommend_target(target: str | None) -> str:
         "综合": "mixed",
         "总和": "mixed",
         "全部": "mixed",
-        "吃分": "farm",
-        "涨pp": "farm",
         "balanced": "balanced",
         "balance": "balanced",
         "normal": "balanced",
@@ -1665,8 +1661,14 @@ async def _get_recommend_uncached(uid, mode, target: str | None = "mixed", *, fi
         raise NetworkError(f"推荐服务返回 {res.status_code}: {res.text[:120]}")
 
     data = res.json()
-    items = data.get("items", [])
-    section_items = [item for section in data.get("sections", []) or [] for item in section.get("items", []) or []]
+
+    # Older responses can still include a separate farm section alongside the requested recommendations.
+    def active_items(group: dict) -> list[dict]:
+        return [item for item in group.get("items") or [] if item.get("target") != "farm"]
+
+    items = active_items(data)
+    groups = [section for section in data.get("sections") or [] if section.get("key") != "farm"]
+    section_items = [item for section in groups for item in active_items(section)]
     beatmapset_ids = await _get_recommend_beatmapset_ids(items + section_items)
 
     def convert_item(item: dict) -> dict:
@@ -1687,6 +1689,9 @@ async def _get_recommend_uncached(uid, mode, target: str | None = "mixed", *, fi
             "pred_acc": item.get("pred_acc", 0.0),
             "final_score": item.get("ranking_score", 0.0),
             "title": display_title,
+            "song_title": title,
+            "artist": artist,
+            "version": version,
             "beatmapset_id": item.get("beatmapset_id") or beatmapset_ids.get(map_id) or 0,
             "url": item.get("url"),
             "evidence_count": item.get("evidence_count"),
@@ -1703,9 +1708,9 @@ async def _get_recommend_uncached(uid, mode, target: str | None = "mixed", *, fi
         {
             "key": section.get("key", ""),
             "title": section.get("title", ""),
-            "items": [convert_item(item) for item in section.get("items", []) or []],
+            "items": [convert_item(item) for item in active_items(section)],
         }
-        for section in data.get("sections", []) or []
+        for section in groups
     ]
     return RecommendData(
         player_id=data.get("player_id", uid),

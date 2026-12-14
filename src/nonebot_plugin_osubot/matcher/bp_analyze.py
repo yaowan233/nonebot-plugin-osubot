@@ -37,7 +37,7 @@ async def _(state: T_State):
                 score.beatmap.total_length /= 0.75
     if server.supports(ServerFeature.LEGACY_SCORE_RULES):
         score_ls = [cal_score_info(state["is_lazer"], score, state["source"]) for score in score_ls]
-    data = await build_bpa_data(score_ls, state["source"])
+    data = await build_bpa_data(score_ls, state["source"], user_id=uid, mode=NGM[state["mode"]])
     name = f"{state['username']} {NGM[state['mode']]} 模式"
     byt = await draw_bpa_plot(
         name,

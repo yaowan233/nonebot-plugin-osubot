@@ -4,7 +4,7 @@ def personal_request(uid, mode, target, candidate_limit, result_limit, filters=N
     body = {
         "player_id": int(uid),
         "mode": mode,
-        "target": "balanced" if target == "mixed" else target,
+        "target": target if target in {"peak", "style"} else "balanced",
         "candidate_limit": candidate_limit,
         "result_limit": result_limit,
         "min_stars": 0,

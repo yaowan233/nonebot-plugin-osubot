@@ -713,25 +713,29 @@ def _friend_payload(count: int) -> dict:
 
 
 def test_friend_svg_dynamic_height_and_badges():
+    from xml.etree import ElementTree
+
     from nonebot_plugin_osubot.draw.friend_svg import build_friend_svg
 
     svg, height = build_friend_svg(_friend_payload(15))
 
-    assert height == 124 + 22 + 3 * 160 + 2 * 14 + 26 + 44
-    assert svg.count('data-role="friend-card"') == 15
-    assert svg.count(">互关</text>") == 5
-    assert svg.count("#ed438e") == 3  # supporter 爱心胶囊（index 0/5/10）
-    assert "CN uid 1000" in svg
-    assert ">player 的好友</text>" in svg
-    assert "共 87 位好友" in svg
-    assert "互关 5" in svg
-    assert "在线 8" in svg
-    assert "排序：默认" in svg
-    assert "1-15" in svg
+    root = ElementTree.fromstring(svg)
+    rows = root.findall('.//*[@data-role="friend-row"]')
+    assert len(rows) == 15
+    dots = [row.find('.//*[@data-role="presence"]') for row in rows]
+    assert len({dot.get("cx") for dot in dots}) == 2
+    assert len({dot.get("cy") for dot in dots}) == 8
+    assert [dot.get("fill") for dot in dots].count("#16b984") == 8
+    assert height == 386 + 8 * 66 + 24 + 48
+    assert svg.count('data-role="mutual"') == 5
+    assert svg.count("#ff69ac") == 3
+    assert all(label in svg for label in ("CN", "UID 1000", "player", "好友列表", "好友总数", "87", "互关", "在线"))
+    assert "排序  默认" in svg
+    assert "1–15" in svg
 
     small_svg, small_height = build_friend_svg(_friend_payload(6))
-    assert small_height == 124 + 22 + 2 * 160 + 14 + 26 + 44
-    assert small_svg.count('data-role="friend-card"') == 6
+    assert small_height == height - 5 * 66
+    assert small_svg.count('data-role="friend-row"') == 6
 
 
 @pytest.mark.asyncio
@@ -742,8 +746,7 @@ async def test_friend_svg_raster_smoke():
     result = await render_friend_svg(_friend_payload(10))
 
     with Image.open(BytesIO(result)) as image:
-        assert image.width == 1280
-        assert image.height == 124 + 22 + 2 * 160 + 14 + 26 + 44
+        assert image.size == (1800, 788)
 
 
 def _recommend_item(index: int, *, mod: str = "NM", stars: float = 5.21) -> dict:
@@ -781,20 +784,57 @@ def test_recommend_svg_sections_layout():
 
     svg, height = build_recommend_svg(_recommend_payload())
 
-    assert height == 108 + 20 + (3 * (25 + 2 * 96 + 9) + 2 * 16) + 18 + 35
+    assert height == 1220
+    assert svg.count('data-role="star-pill"') == 12
+    assert "综合推荐  #6" in svg
+    assert "基础推荐  #1" in svg
+    assert "稳健推荐  #1" in svg
     assert svg.count('data-role="recommend-card"') == 12
     assert "综合推荐" in svg
     assert "基础推荐" in svg
     assert "稳健推荐" in svg
     assert "进阶推荐" in svg
-    assert "player #12345678" in svg
+    assert "UID 12345678" in svg
     assert "OSUBOT RECOMMEND" in svg
     assert "★ 5.21" in svg
     assert ">DT</text>" in svg
     assert ">NM</text>" not in svg  # NM 不再占用标签位
 
 
-def test_recommend_svg_flat_mode_splits_two_columns():
+def test_recommend_svg_keeps_complete_titles_evidence_and_predictions():
+    from xml.etree import ElementTree
+
+    from nonebot_plugin_osubot.draw.recommend_svg import build_recommend_svg
+
+    payload = _recommend_payload()
+    _, original_height = build_recommend_svg(payload)
+    item = payload["overall"]["items"][0]
+    item.update(
+        title="星空下的乐章" * 8,
+        artist="Artist",
+        version="Insane",
+        weighted_gain=3.52,
+        evidence_line="1 Miss 目标 · 1893x · 21/32 人支持目标" * 2,
+        cover=None,
+        mod_str="HDDT",
+    )
+    svg, height = build_recommend_svg(payload)
+    root = ElementTree.fromstring(svg)
+    first, *rest = root.findall('.//*[@data-role="recommend-card"]')
+    assert height > original_height
+    for role, field in (("title", "title"), ("evidence", "evidence_line")):
+        lines = first.findall(f'.//*[@data-role="{role}"]')
+        assert len(lines) > 1
+        assert "".join(line.text for line in lines).replace(" ", "") == item[field].replace(" ", "")
+    values = list(first.itertext())
+    assert {"BID 100000", "Artist  ·  Insane", "HD", "DT", "+3.52 pp", "98.50%"}.issubset(values)
+    assert "url(#bp-missing)" in svg
+    assert len({c.find("{*}rect").get("height") for c in [first, *rest[:4]]}) == 1
+
+
+def test_recommend_svg_flat_mode_centers_remainder_and_continues_numbering():
+    from xml.etree import ElementTree
+
     from nonebot_plugin_osubot.draw.recommend_svg import build_recommend_svg
 
     payload = _recommend_payload()
@@ -803,10 +843,23 @@ def test_recommend_svg_flat_mode_splits_two_columns():
 
     svg, height = build_recommend_svg(payload)
 
-    assert height == 108 + 20 + (4 * 96 + 3 * 9) + 18 + 35
+    assert height == 951
+    cards = ElementTree.fromstring(svg).findall('.//*[@data-role="recommend-card"]')
+    assert [float(card.find("{*}rect").get("x")) for card in cards] == [
+        48,
+        393,
+        738,
+        1083,
+        1428,
+        393,
+        738,
+        1083,
+    ]
     assert svg.count('data-role="recommend-card"') == 8
     assert "综合推荐" not in svg
-    assert ">#5</text>" in svg  # 右列排名延续全局序号
+    assert ">#5</text>" in svg
+    assert ">#6</text>" in svg
+    assert ">#8</text>" in svg
 
 
 @pytest.mark.asyncio
@@ -817,8 +870,7 @@ async def test_recommend_svg_raster_smoke():
     result = await render_recommend_svg(_recommend_payload())
 
     with Image.open(BytesIO(result)) as image:
-        assert image.width == 1080
-        assert image.height == 108 + 20 + (3 * (25 + 2 * 96 + 9) + 2 * 16) + 18 + 35
+        assert image.size == (1800, 1220)
 
 
 @pytest.mark.parametrize("history", [(3492, 3828), (2, 9), (1123456, 1123457)])

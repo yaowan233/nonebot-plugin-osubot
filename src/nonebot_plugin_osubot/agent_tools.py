@@ -1820,7 +1820,7 @@ def build_osu_agent_tools(ctx: AgentToolContext) -> AgentToolBundle:
 
             if server.supports(ServerFeature.LEGACY_SCORE_RULES):
                 score_ls = [cal_score_info(is_lazer, score, source) for score in score_ls]
-            data = await build_bpa_data(score_ls, source)
+            data = await build_bpa_data(score_ls, source, user_id=user.user_id, mode=NGM[mode])
             image = await draw_bpa_plot(
                 f"{user.name} {NGM[mode]} 模式",
                 username=user.name,
@@ -1856,7 +1856,7 @@ def build_osu_agent_tools(ctx: AgentToolContext) -> AgentToolBundle:
     ) -> str | list[ContentBlock]:
         """
         查询并发送推荐谱面图。
-        target 取值规则：普通推荐/综合/好玩且能打用 mixed；吃分/pp/能上分用 farm；难一点/更难/高难/冲分/peak 用 peak；
+        普通推荐、综合或好玩且能打用 mixed，难一点、更难、高难、冲分或 peak 用 peak，
         练习/风格/值得练/practice/style 用 style；均衡/balanced 用 balanced。
         filters 支持星数、BPM、秒数时长、完整 Mods 组合、Mania 4K-10K、多模式特征范围和结果数量。
         例如 4K/7K、5-6 星、三分钟以内、LN 20%-50%：
@@ -1912,7 +1912,7 @@ def build_osu_agent_tools(ctx: AgentToolContext) -> AgentToolBundle:
 
         慢请求返回 pending 后自动发图，不要重复调用。相同请求发送后 120 秒内跨聊天轮次复用，不再次发图。
 
-        普通/综合推荐用 mixed，吃分用 farm，高难用 peak，练习/风格用 style，均衡用 balanced。
+        普通/综合推荐用 mixed，高难用 peak，练习/风格用 style，均衡用 balanced。
         filters 支持星数、BPM、秒数时长、Mods 组合、Mania 4K-10K、多模式特征范围和结果数量。
         四模式均可控制已有成绩：允许 BP 内谱面/包含已打过的图/重刷，传 filters={exclude_recorded_plays:false}；
         排除 BP/只要新图，传 filters={exclude_recorded_plays:true}；未要求则不填，默认排除。
@@ -2358,7 +2358,7 @@ def build_osu_agent_tools(ctx: AgentToolContext) -> AgentToolBundle:
             "未拿到结果时只能说已提交，不能说已挑好几张；空结果或失败表示任务结束，不要仍说正在准备。"
             "返回 pending 表示后台已受理，会自动发送图片；此时仅告知正在准备并结束，不要重复调用或编造推荐。"
             "工具会返回结构化推荐数据（标题/stars/预测 pp 与 acc/mods），可直接向用户描述推荐理由。"
-            "普通推荐/综合/好玩且能打传 target='mixed'，想吃分/上分传 target='farm'，"
+            "普通推荐/综合/好玩且能打传 target='mixed'，"
             "想难一点/更难/冲分/高难传 target='peak'，想练习/风格推荐传 target='style'，"
             "想均衡传 target='balanced'。filters 可指定星数、BPM、时长（秒）、Mods、Mania 键数、转谱、重刷、"
             "数量及模式特征范围。比例用 0..1；只填明确条件，不猜数值；空结果先询问再放宽。"

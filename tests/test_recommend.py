@@ -192,6 +192,35 @@ async def test_recommend_empty_list(app: App):
 
 
 @pytest.mark.asyncio
+async def test_recommend_keeps_supported_targets_and_ignores_legacy_farm_items(app: App):
+    from nonebot_plugin_osubot import api
+    from nonebot_plugin_osubot.matcher.recommend import RECOMMEND_TARGET_ALIASES
+
+    for alias in ("farm", "吃分", "刷分", "pp", "涨pp"):
+        assert alias not in RECOMMEND_TARGET_ALIASES
+        assert api._recommend_target(alias) == "mixed"
+    assert {api._recommend_target(key) for key in ("综合", "高难", "练习")} == {"mixed", "peak", "style"}
+
+    response = recommend_response().json()
+    valid = response["items"][0]
+    retired = dict(valid, beatmap_id=2, target="farm")
+    response["items"].append(retired)
+    response["sections"] = [
+        {"key": "overall", "title": "综合推荐", "items": [valid, retired]},
+        {"key": "farm", "title": "刷分推荐", "items": [dict(valid, beatmap_id=3)]},
+    ]
+    with patch.object(api, "_request_recommend", AsyncMock(return_value=Response(200, json=response))) as request:
+        data = await api.get_recommend(3162675, 1, "farm")
+    assert request.call_args.kwargs["params"]["target"] == "balanced"
+    assert [item.map_id for item in data.recommendations] == [4571494]
+    assert [section.key for section in data.sections] == ["overall"]
+    assert [item.map_id for item in data.sections[0].items] == [4571494]
+    item = data.recommendations[0]
+    assert (item.song_title, item.artist, item.version) == ("Test Song", "Test Artist", "Oni")
+    assert item.title == "Test Artist - Test Song [Oni]"
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("mode", "reason", "filters", "message"),
     [

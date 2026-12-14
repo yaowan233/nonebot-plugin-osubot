@@ -1059,7 +1059,7 @@ async def test_bpa_success(app: App):
     with patch_session(UTILS_MODULE, utils_session):
         with patch(f"{BPA_MODULE}.get_user_scores", new=AsyncMock(return_value=[mock_score])):
             with patch(f"{BPA_MODULE}.cal_score_info", side_effect=fake_cal):
-                with patch(f"{BPA_MODULE}.build_bpa_data", new=AsyncMock(return_value=FAKE_BPA_DATA)):
+                with patch(f"{BPA_MODULE}.build_bpa_data", new=AsyncMock(return_value=FAKE_BPA_DATA)) as build_data:
                     with patch(f"{BPA_MODULE}.draw_bpa_plot", new=AsyncMock(return_value=FAKE_BPA_IMG)):
                         async with app.test_matcher(bp_analyze) as ctx:
                             adapter = nonebot.get_adapter(OnebotV11Adapter)
@@ -1067,3 +1067,4 @@ async def test_bpa_success(app: App):
                             ctx.receive_event(bot, event)
                             ctx.should_call_send(event, img_msg(event, FAKE_BPA_IMG), result={"message_id": 1})
                             ctx.should_finished()
+                    build_data.assert_awaited_once_with([mock_score], "osu", user_id=114514, mode="osu")

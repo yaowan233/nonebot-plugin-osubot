@@ -11,9 +11,6 @@ from ..exceptions import NetworkError
 from ..utils import NGM
 
 RECOMMEND_TARGET_ALIASES = {
-    "farm": "farm",
-    "pp": "farm",
-    "吃分": "farm",
     "mixed": "mixed",
     "mix": "mixed",
     "all": "mixed",

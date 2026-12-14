@@ -123,7 +123,7 @@ async def test_only_the_intended_command_matches(app, text, expected_name, expec
         ("/a 123", "au"),
         ("/gb", "getbg"),
         ("/j", "推荐"),
-        ("/rec farm", "推荐"),
+        ("/rec peak", "推荐"),
         ("/mra 123", "rating"),
         ("/ra 123", "回放分析"),
         ("/b5", None),

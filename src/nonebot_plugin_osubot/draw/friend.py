@@ -1,8 +1,7 @@
-"""好友列表面板渲染（原生 SVG + resvg，视觉基准为 friend_templates/index.html）。
+"""好友列表面板渲染（原生 SVG + resvg）。
 
 头像优先使用专用本地磁盘缓存（data/osu/user/{uid}/friend-avatar-64.png），
-渲染时内联为 base64 data URI，避免每次 /f 都从 osu! 服务器现场下载全部头像；
-离线好友头像按设计稿做降饱和/降亮度处理。下载失败时使用本地占位图，
+渲染时内联为 base64 data URI，避免每次 /f 都从 osu! 服务器现场下载全部头像。下载失败时使用本地占位图，
 保证没有网络等待也能出图。
 """
 
@@ -12,7 +11,7 @@ import time
 from io import BytesIO
 from functools import lru_cache
 
-from PIL import Image, ImageEnhance
+from PIL import Image
 
 from ..api import safe_async_get
 from ..file import user_cache_path
@@ -22,7 +21,7 @@ from .friend_svg import render_friend_svg
 _avatar_sem = asyncio.Semaphore(8)
 # 头像缓存有效期：7 天
 _AVATAR_TTL = 7 * 24 * 3600
-# 头像渲染目标尺寸（模板中显示 62px 圆形，64px 足够）
+# 保留已有的好友头像缓存
 _AVATAR_SIZE = 64
 _AVATAR_CACHE_NAME = "friend-avatar-64.png"
 
@@ -75,27 +74,12 @@ async def _load_avatar_data_uri(uid: int, url: str) -> str:
         return _placeholder_avatar_data_uri()
 
 
-def _dim_avatar(data_uri: str) -> str:
-    """离线好友头像降饱和/降亮度（设计稿 saturate(.55) brightness(.8) 的 Pillow 等价）。"""
-    try:
-        encoded = data_uri.split(",", 1)[1]
-        with Image.open(BytesIO(base64.b64decode(encoded))) as source:
-            img = source.convert("RGBA")
-        img = ImageEnhance.Color(img).enhance(0.55)
-        img = ImageEnhance.Brightness(img).enhance(0.8)
-        buf = BytesIO()
-        img.save(buf, format="PNG")
-        return f"data:image/png;base64,{base64.b64encode(buf.getvalue()).decode()}"
-    except Exception:
-        return data_uri
-
-
 async def _prepare_avatars(friends: list[dict]) -> list[dict]:
-    """并发加载全部好友头像（本地缓存优先），离线好友头像做降饱和处理。"""
+    """并发加载全部好友头像（本地缓存优先）。"""
     if not friends:
         return friends
     avatars = await asyncio.gather(*[_load_avatar_data_uri(f["uid"], f["avatar"]) for f in friends])
-    return [{**f, "avatar": avatar if f.get("online") else _dim_avatar(avatar)} for f, avatar in zip(friends, avatars)]
+    return [{**f, "avatar": avatar} for f, avatar in zip(friends, avatars)]
 
 
 async def draw_friend_list(data: dict) -> bytes:

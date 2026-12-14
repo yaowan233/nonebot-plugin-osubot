@@ -1461,6 +1461,7 @@ async def test_send_osu_bp_analysis_returns_structured_data(monkeypatch):
 
     bpa_data = {
         "stats": {
+            "profile_pp": 1357.65,
             "weighted_pp": 1000.0,
             "total_pp": 1200.0,
             "bp_count": 50,
@@ -1491,7 +1492,8 @@ async def test_send_osu_bp_analysis_returns_structured_data(monkeypatch):
     async def fake_scores(*args, **kwargs):
         return [SimpleNamespace(mods=[SimpleNamespace(acronym="HD")], beatmap=None)]
 
-    async def fake_bpa(*args, **kwargs):
+    async def fake_bpa(scores, source, *, user_id, mode):
+        assert (user_id, mode, source) == (42, "osu", "osu")
         return bpa_data
 
     async def fake_draw(*args, **kwargs):
@@ -1519,6 +1521,7 @@ async def test_send_osu_bp_analysis_returns_structured_data(monkeypatch):
     assert result["player"] == "player"
     assert result["mode"] == "osu"
     bpa = result["bpa"]
+    assert bpa["stats"]["profile_pp"] == 1357.65
     assert bpa["stats"]["weighted_pp"] == 1000.0
     assert bpa["stats"]["top_mod"] == "HD"
     ranks = bpa["rank_distribution"]

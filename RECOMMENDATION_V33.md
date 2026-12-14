@@ -2,7 +2,7 @@
 
 Bot 使用 `POST /recommend/personal/jobs` 提交后台任务，再通过同路径加 `/{job_id}` 查询状态，
 与推荐网页复用算法，不再要求一次 HTTP 请求等待整个计算，也不走旧版混合推荐接口。
-`/推荐`、`/推荐 综合` 映射为 balanced；吃分、进阶、风格仍分别使用 farm、peak、style。
+`/推荐` 和 `/推荐 综合` 使用 balanced，`/推荐 高难` 使用 peak，`/推荐 风格` 使用 style。
 默认 500 个精算候选、20 张图片结果；Mania 不限制键数，CTB 和太鼓允许转谱，其他模式排除转谱。AI 可用 `filters.include_converts=false` 显式排除转谱。
 
 运行 Bot 前，在部署环境设置：

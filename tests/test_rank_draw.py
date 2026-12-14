@@ -65,7 +65,7 @@ def _rank_payload(count: int, requester_osu_id: int | None = None) -> dict:
 
 @pytest.mark.parametrize(
     ("count", "requester_osu_id", "expected_height"),
-    [(3, 2, 504), (20, 6, 1319), (100, 76, 1398)],
+    [(3, 2, 627), (20, 6, 2101), (100, 76, 2237)],
 )
 def test_rank_svg_preserves_dynamic_layout(count: int, requester_osu_id: int, expected_height: int):
     from nonebot_plugin_osubot.draw.rank_svg import build_rank_svg
@@ -75,7 +75,11 @@ def test_rank_svg_preserves_dynamic_layout(count: int, requester_osu_id: int, ex
     assert height == expected_height
     assert f'height="{expected_height}"' in svg
     assert svg.count('data-role="rank-podium"') == min(3, count)
-    assert "群内 PP 排名 · 标准模式" in svg
+    assert "群内 PP 排名" in svg
+    assert "标准模式 · STD" in svg
+    assert svg.count('data-role="rank-row"') == max(0, min(count, 20) - 3)
+    assert svg.index('data-place="2"') < svg.index('data-place="1"') < svg.index('data-place="3"')
+    assert svg.count(">你</text>") == 1
     if count == 100:
         assert 'data-role="pinned-row"' in svg
         assert "已省略第 21—75 名" in svg
@@ -89,7 +93,7 @@ async def test_rank_svg_raster_smoke():
 
     assert isinstance(result, BytesIO)
     with Image.open(result) as image:
-        assert image.size == (1280, 1398)
+        assert image.size == (1800, 2237)
 
 
 @pytest.mark.asyncio
@@ -121,3 +125,38 @@ async def test_draw_group_rank_delegates_to_native_renderer(monkeypatch):
     result = await rank.draw_group_rank(make_players(3), 2, "标准模式", "2026/09/02 16:40")
 
     assert result == b"native-rank"
+
+
+def test_rank_just_below_cutoff_does_not_show_a_reversed_gap():
+    from nonebot_plugin_osubot.draw.rank_svg import build_rank_svg
+
+    svg, _ = build_rank_svg(_rank_payload(30, 21))
+    assert 'data-role="pinned-row"' in svg
+    assert "已省略" not in svg
+    assert "你当前位于群内第 21 名" in svg
+
+
+@pytest.mark.parametrize("count", [0, 1, 2])
+def test_rank_small_groups_keep_the_available_places(count):
+    from nonebot_plugin_osubot.draw.rank_svg import build_rank_svg
+
+    svg, _ = build_rank_svg(_rank_payload(count))
+    assert svg.count('data-role="rank-podium"') == count
+    assert 'data-role="rank-row"' not in svg
+    assert ("今天还没有可以进入榜单的玩家数据" in svg) == (count == 0)
+
+
+@pytest.mark.parametrize(
+    ("mode", "expected"),
+    [
+        ("osu模式", "标准模式 · STD"),
+        ("taiko模式", "太鼓模式 · TAIKO"),
+        ("fruits模式", "接水果模式 · CTB"),
+        ("mania模式", "键盘模式 · MANIA"),
+    ],
+)
+def test_rank_header_matches_the_mode_provided_by_the_matcher(mode, expected):
+    from nonebot_plugin_osubot.draw.rank_svg import build_rank_svg
+
+    svg, _ = build_rank_svg({**_rank_payload(2), "mode_name": mode})
+    assert expected in svg

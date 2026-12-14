@@ -13,6 +13,8 @@ def test_personal_contract(mode):
     assert body["exclude_recorded_plays"]
     assert "key_counts" not in body
     assert personal_request(42, mode, "peak", 500, 24)["target"] == "peak"
+    assert personal_request(42, mode, "style", 500, 24)["target"] == "style"
+    assert personal_request(42, mode, "farm", 500, 24)["target"] == "balanced"
 
 
 @pytest.mark.parametrize("mode", ["fruits", "mania", "taiko"])
