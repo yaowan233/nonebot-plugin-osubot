@@ -1,3 +1,4 @@
+import re
 import time
 from io import BytesIO
 from types import SimpleNamespace
@@ -381,7 +382,7 @@ def test_info_svg_keeps_pp_unit_and_bp_shade_clear_of_content():
     assert height < 1450
 
 
-def test_bmap_svg_restores_difficulty_visuals_and_keeps_all_tags():
+def test_bmap_svg_uses_map_style_and_keeps_all_difficulties_and_tags():
     from nonebot_plugin_osubot.draw.map_svg import MODE_GLYPHS, build_bmap_svg
 
     tags = "alpha beta gamma delta epsilon zeta eta theta final-tag"
@@ -422,37 +423,50 @@ def test_bmap_svg_restores_difficulty_visuals_and_keeps_all_tags():
 
     svg, height = build_bmap_svg(payload)
 
-    assert height == 900
-    assert 'data-role="title-card"' in svg
-    assert 'data-role="title-card" x="436"' in svg
-    assert 'clipPath id="bmap-title-card-clip"' in svg
-    assert 'data-role="title-accent" x="436" y="61" width="8" height="130"' in svg
-    assert 'clip-path="url(#bmap-title-card-clip)"' in svg
+    assert 'data-font="torus" data-artwork-align="right" width="1800"' in svg
+    assert svg.count(">Map title</text>") == 1
+    assert "谱面集  ·  BEATMAPSET" in svg
+    assert "SID 456" in svg
     assert 'id="bmap-spectrum-gradient"' in svg
     assert svg.count('data-role="spectrum-node"') == 2
-    assert 'id="bmap-row-bg-0"' in svg
-    assert 'id="bmap-row-bg-1"' in svg
-    assert 'clipPath id="bmap-row-clip-0"' in svg
-    assert 'data-role="difficulty-accent"' in svg
-    assert 'clip-path="url(#bmap-row-clip-0)"' in svg
-    assert svg.count('data-role="pass-progress"') == 2
+    assert svg.count('data-role="star-pill"') == 2
+    assert svg.count('data-role="difficulty-row"') == 2
     assert svg.count('data-role="difficulty-param"') == 8
-    assert 'data-role="difficulty-param" x="1186"' in svg
-    assert 'width="42" height="22" fill="#ffffff16"' in svg
-    assert 'data-role="difficulty-param" x="1186" y="318" width="42" height="22" rx=' not in svg
-    assert 'x="1207" y="333" font-family=' in svg
-    assert 'text-anchor="middle"' in svg
-    assert 'x="1186" y="290"' in svg
-    assert 'x="926" y="315" width="76"' in svg
-    assert 'x="1018" y="322"' in svg
-    assert 'x="1108" y="320"' in svg
-    assert 'data-font="extra"' in svg
+    assert svg.count('data-role="pass-progress"') == 2
+    assert svg.count(">最大连击</text>") == 1
+    assert svg.count(">42.0%</text>") == 2
+    assert "BID 123" in svg
+    assert "BID 124" in svg
     assert MODE_GLYPHS[0] in svg
     assert "final-tag" in svg
+    assert "暂无评分" in svg
+    assert "暂无标签" not in svg
+    payload["set"]["cover"] = _image_uri()
+    payload["set"]["tags"] = "repeated-tag " * 64 + "last-tag"
+    payload["set"]["community_tags"] = ["flow aim", "alt"]
+    payload["set"]["title_unicode"] = "曲名"
+    payload["difficulties"][1]["version"] = "Long Collaboration " * 6 + "Last"
+    payload["difficulties"][1]["stars"] = 5.2
+    payload["difficulties"][1]["plays"] = 0
+    detailed, expanded = build_bmap_svg(payload, external_background=True)
+    assert expanded > height
+    assert payload["set"]["cover"] not in detailed
+    assert "last-tag" in detailed
+    assert "Last" in detailed
+    assert "玩家标签" in detailed
+    assert "flow" in detailed
+    assert "曲名" in detailed
+    assert "罗马字" in detailed
+    assert "Map title" in detailed
+    assert detailed.count('data-role="spectrum-node"') == 2
+    nodes = re.findall(r'data-role="spectrum-node" cx="([\d.]+)" cy="([\d.]+)"', detailed)
+    assert nodes[0][0] == nodes[1][0]
+    assert nodes[0][1] != nodes[1][1]
+    assert "4200.0%" not in detailed
 
 
 def test_map_svg_only_shows_star_change_card_for_actual_change_and_wraps_tags():
-    from nonebot_plugin_osubot.draw.map_svg import build_map_svg
+    from nonebot_plugin_osubot.draw.map_svg import MAP_HEIGHT, build_map_svg
 
     payload = {
         "set": {
@@ -482,6 +496,9 @@ def test_map_svg_only_shows_star_change_card_for_actual_change_and_wraps_tags():
             "spinners": 10,
             "plays": 1000,
             "passes": 500,
+            "rating": 10.0,
+            "rating_votes": 1,
+            "rating_distribution": [0] * 9 + [1],
             "mods": [],
             "stats": [
                 {"key": key, "name": name, "before": value, "after": value}
@@ -499,7 +516,7 @@ def test_map_svg_only_shows_star_change_card_for_actual_change_and_wraps_tags():
     unchanged_svg, _height = build_map_svg(payload)
 
     assert 'data-role="star-change-card"' not in unchanged_svg
-    assert 'width="1440" height="920" viewBox="0 0 1440 920"' in unchanged_svg
+    assert f'width="1800" height="{MAP_HEIGHT}" viewBox="0 0 1800 {MAP_HEIGHT}"' in unchanged_svg
     assert 'data-role="map-stats-panel"' in unchanged_svg
     assert ">谱面属性</text>" in unchanged_svg
     assert "难度星级评定" not in unchanged_svg
@@ -535,7 +552,7 @@ def test_map_svg_only_shows_star_change_card_for_actual_change_and_wraps_tags():
         ],
     }
     scenario_svg, scenario_height = build_map_svg(payload)
-    assert scenario_height == 920
+    assert scenario_height == MAP_HEIGHT
     assert 'data-role="performance-scenario"' in scenario_svg
     assert 'data-role="scenario-point" data-selected="true"' in scenario_svg
     assert "98% · 1 miss · 400x · 1.2x rate · lazer" in scenario_svg

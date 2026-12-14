@@ -120,34 +120,45 @@ def cal_stars(score: UnifiedScore, path: str, source: str = "osu") -> float:
     needed for display.
     """
     score = normalize_score_for_pp(score, source)
-    mods = [
-        {
+    return cal_map_stars(path, score.ruleset_id % 4, score.mods)
+
+
+def cal_map_stars(path: str | Path, mode: int, mods: list[Mod] | list[str]) -> float:
+    """Share cached difficulty calculations between beatmap cards and score lists."""
+    serialized = [
+        {"acronym": mod}
+        if isinstance(mod, str)
+        else {
             "acronym": mod.acronym,
             **({"settings": mod.settings} if mod.settings else {}),
         }
-        for mod in score.mods
+        for mod in mods
     ]
     resolved = Path(path).resolve()
     stat = resolved.stat()
-    mods_json = json.dumps(mods, ensure_ascii=True, sort_keys=True, separators=(",", ":"))
+    mods_json = json.dumps(serialized, ensure_ascii=True, sort_keys=True, separators=(",", ":"))
     return _cal_stars_cached(
         str(resolved),
         stat.st_mtime_ns,
         stat.st_size,
-        score.ruleset_id % 4,
+        mode,
         mods_json,
     )
 
 
 def get_pp_components(score: UnifiedScore, path: str, source: str = "osu") -> dict[str, float]:
-    result = cal_pp(score, path, source)
+    return performance_components(cal_pp(score, path, source), score.ruleset_id % 4)
+
+
+def performance_components(result: CalculationResult, mode: int) -> dict[str, float]:
     return {
         "aim": result.pp_aim,
         "speed": result.pp_speed,
         "accuracy": result.pp_acc,
         "flashlight": result.pp_flashlight,
+        "reading": result.pp_reading,
         "difficulty": result.pp_difficulty,
-        "catch": result.pp if score.ruleset_id % 4 == 2 else 0.0,
+        "catch": result.pp if mode == 2 else 0.0,
     }
 
 

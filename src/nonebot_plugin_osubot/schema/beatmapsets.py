@@ -22,8 +22,10 @@ class BidData(Base):
     max_combo: Optional[int] = None
     playcount: int
     passcount: int
+    checksum: Optional[str] = None
     user_id: Optional[int] = None
     owners: Optional[list[Gds]] = None
+    top_tag_ids: Optional[list[dict]] = None
 
 
 class BeatmapSets(Base):
@@ -40,6 +42,10 @@ class BeatmapSets(Base):
     ranked_date: Optional[str]
     bpm: float
     favourite_count: int
+    play_count: Optional[int] = None
+    ratings: Optional[list[int]] = None
+    pack_tags: Optional[list[str]] = None
+    hype: Optional[dict[str, int]] = None
     video: bool
     storyboard: bool
     tags: str
@@ -48,4 +54,5 @@ class BeatmapSets(Base):
     beatmaps: list[BidData]
     current_nominations: list[dict] = Field(default_factory=list)
     related_users: list[dict] = Field(default_factory=list)
+    related_tags: Optional[list[dict]] = None
     nominations_summary: Optional[dict] = None

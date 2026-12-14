@@ -1,9 +1,12 @@
 import asyncio
 from io import BytesIO
+from math import isfinite
 from pathlib import Path
 
+from nonebot.log import logger
+
 from ..calculator import MapAttributes
-from ..pp import get_osu_calculator
+from ..pp import cal_map_stars, get_osu_calculator, performance_components
 
 from ..api import get_beatmapsets_info, osu_api
 from ..beatmap_stats_moder import with_mods
@@ -19,15 +22,12 @@ from ..schema.score import Mod
 from ..utils import GM, normalize_map_mode
 from .map_render import (
     duration_text,
-    file_data_uri,
     cached_avatar_data_uri,
     beatmap_background_data_uri,
 )
-from .map_svg import render_map_svg
+from .map_svg import difficulty_window, render_map_svg
 
 
-TEMPLATE_PATH = Path(__file__).parent / "map_templates"
-MOD_PATH = Path(__file__).parent.parent / "osufile" / "mods"
 OBJECT_LABELS = {
     0: ("圆圈", "滑条", "转盘"),
     1: ("音符", "滚奏", "转盘"),
@@ -69,20 +69,26 @@ LANGUAGE_NAMES = {
 }
 
 
-def _mode_stats(original: Beatmap, current: Beatmap) -> list[dict[str, str | float]]:
+def _mode_stats(
+    original: Beatmap, current: Beatmap, attributes: MapAttributes | None = None
+) -> list[dict[str, str | float]]:
     od = {"key": "OD", "name": "判定难度", "before": original.accuracy, "after": current.accuracy}
     hp = {"key": "HP", "name": "体力消耗", "before": original.drain, "after": current.drain}
+    rate = current.bpm / original.bpm if attributes and original.bpm and current.bpm else 1.0
+    if attributes and attributes.great_window_ms:
+        od["detail"] = f"±{attributes.great_window_ms / rate:.1f} ms"
     if current.mode_int == 1:
-        return [od, hp]
+        return [hp, od]
     if current.mode_int == 3:
         keys = {"key": "KEYS", "name": "键位数", "before": original.cs, "after": current.cs}
-        return [keys, od, hp]
-    return [
-        {"key": "CS", "name": "圆圈大小", "before": original.cs, "after": current.cs},
-        {"key": "AR", "name": "接近速度", "before": original.ar, "after": current.ar},
-        od,
-        hp,
-    ]
+        return [keys, hp, od]
+    cs = {"key": "CS", "name": "圆圈大小", "before": original.cs, "after": current.cs}
+    ar = {"key": "AR", "name": "接近速度", "before": original.ar, "after": current.ar}
+    if attributes and attributes.radius:
+        cs["detail"] = f"{attributes.radius:.1f} px"
+    if attributes and attributes.preempt_ms:
+        ar["detail"] = f"{attributes.preempt_ms / rate:.0f} ms"
+    return [cs, hp, od, ar]
 
 
 def _ruleset_map(path: Path, mode: int, mods: list[str]) -> MapAttributes:
@@ -118,11 +124,12 @@ def _scenario_payload(report: PerformanceReport) -> dict:
         "pp": report.requested.pp,
         "stars": report.requested.stars,
         "accuracy": report.scenario.accuracy,
+        "pp_components": report.requested.components,
         "points": [
             {
                 "accuracy": point.accuracy,
                 "pp": point.pp,
-                "selected": abs(point.accuracy - report.scenario.accuracy) < 0.0001,
+                "selected": point == report.requested,
             }
             for point in report.points
         ],
@@ -131,9 +138,10 @@ def _scenario_payload(report: PerformanceReport) -> dict:
 
 def _performance_payload(path: Path, mode: int, mods: list[str]) -> tuple[dict, dict]:
     calculator = get_osu_calculator()
-    accuracies = (100.0, 99.0, 98.0, 95.0, 90.0)
+    accuracies = (100.0, 99.0, 98.0, 96.0, 95.0, 90.0)
     results = calculator.calculate_many(
-        [{"file_path": str(path), "mode": mode, "mods": mods, "acc": accuracy} for accuracy in accuracies]
+        [{"file_path": str(path), "mode": mode, "mods": mods, "acc": accuracy} for accuracy in accuracies],
+        reading_at=100.0,
     )
     ss = results[0]
     original_stars = ss.stars if not mods else calculator.stars(path, mode, [])
@@ -146,13 +154,7 @@ def _performance_payload(path: Path, mode: int, mods: list[str]) -> tuple[dict, 
             {"accuracy": accuracy, "pp": result.pp, "selected": accuracy == 100.0}
             for accuracy, result in zip(accuracies, results)
         ],
-    }, {
-        "aim": ss.pp_aim,
-        "speed": ss.pp_speed,
-        "accuracy": ss.pp_acc,
-        "difficulty": ss.pp_difficulty,
-        "catch": ss.pp if mode == 2 else 0.0,
-    }
+    }, performance_components(ss, mode)
 
 
 def _named_metadata(raw_set: dict, key: str, fallback: dict[int, str]) -> str:
@@ -162,13 +164,17 @@ def _named_metadata(raw_set: dict, key: str, fallback: dict[int, str]) -> str:
     return fallback.get(int(raw_set.get(f"{key}_id") or 0), "其他")
 
 
-def _nominations_text(raw_set: dict) -> str:
-    nominations = raw_set.get("current_nominations") or []
-    related_users = {
-        user.get("id"): user.get("username")
+def _related_user_names(raw_set: dict) -> dict[int, str]:
+    return {
+        user["id"]: user["username"]
         for user in raw_set.get("related_users") or []
         if user.get("id") is not None and user.get("username")
     }
+
+
+def _nominations_text(raw_set: dict) -> str:
+    nominations = raw_set.get("current_nominations") or []
+    related_users = _related_user_names(raw_set)
     names = []
     for nomination in nominations:
         user = nomination.get("user") or {}
@@ -186,12 +192,83 @@ def _nominations_text(raw_set: dict) -> str:
 
 
 def _rating_payload(raw_set: dict) -> tuple[float | None, int, list[int]]:
-    distribution = [int(value or 0) for value in (raw_set.get("ratings") or [])]
+    # osu! returns an unused bucket at index 0. Only scores 1–10 count.
+    distribution = [int(value or 0) for value in (raw_set.get("ratings") or [])[-10:]]
     votes = sum(distribution)
     if not votes:
         return None, 0, distribution
-    rating = sum(index * count for index, count in enumerate(distribution)) / votes
+    rating = sum(index * count for index, count in enumerate(distribution, 1)) / votes
     return rating, votes, distribution
+
+
+def _community_tags(raw_set: dict, map_id: int) -> list[str]:
+    # related_tags is a dictionary for the entire set. Only the selected
+    # difficulty's top_tag_ids describe the patterns players voted for.
+    tags = {tag["id"]: tag["name"] for tag in raw_set.get("related_tags") or [] if tag.get("name") and "id" in tag}
+    selected = next((b for b in raw_set.get("beatmaps") or [] if b.get("id") == map_id), {})
+    votes = sorted(selected.get("top_tag_ids") or [], key=lambda vote: vote.get("count") or 0, reverse=True)
+    return [tags[vote["tag_id"]].split("/", 1)[-1] for vote in votes if vote.get("tag_id") in tags]
+
+
+def _difficulty_list(api_map: Beatmap, raw_set: dict, original_stars: float) -> list[dict]:
+    # Keep the website's native difficulty order stable when applying mods or converting.
+    difficulties = [
+        {
+            "id": item.get("id"),
+            "checksum": item.get("checksum"),
+            "version": item.get("version") or "Difficulty",
+            "mode": item.get("mode_int", api_map.mode_int),
+            "stars": float(item.get("difficulty_rating") or 0),
+            "current": item.get("id") == api_map.id,
+            "owners": [owner["username"] for owner in item.get("owners") or [] if owner.get("username")],
+        }
+        for item in raw_set.get("beatmaps") or []
+    ]
+    if not any(item["current"] for item in difficulties):
+        difficulties.append(
+            {
+                "id": api_map.id,
+                "version": api_map.version,
+                "mode": api_map.mode_int,
+                "stars": api_map.difficulty_rating or original_stars,
+                "current": True,
+                "owners": [owner.username for owner in api_map.owners or []],
+            }
+        )
+    return sorted(difficulties, key=lambda item: (item["mode"], item["stars"]))
+
+
+async def _resolve_difficulties(
+    api_map: Beatmap, raw_set: dict, performance: dict, mods: list[str], target_mode: int | None
+) -> list[dict]:
+    difficulties = _difficulty_list(api_map, raw_set, performance["original_stars"])
+    active, visible = difficulty_window(difficulties)
+    selected = difficulties[active]
+    selected["stars"] = performance["stars"]
+
+    async def resolve(item: dict) -> None:
+        native = item["mode"]
+        mode = int(normalize_map_mode(target_mode, native)) if target_mode is not None else native
+        if item is selected:
+            item["mode"] = mode
+            return
+        if not mods and mode == native:
+            return
+        try:
+            path = await asyncio.wait_for(
+                ensure_osu_file(api_map.beatmapset_id, item["id"], item["checksum"]), timeout=5
+            )
+            stars = await asyncio.to_thread(cal_map_stars, path, mode, mods)
+            if not isfinite(stars) or stars < 0:
+                raise ValueError("无效的难度星级")
+        except Exception as exc:
+            logger.debug(f"同组难度 {item['id']} 星级计算失败，保留原谱星级：{exc}")
+            item["fallback"] = True
+            return
+        item.update(mode=mode, stars=stars)
+
+    await asyncio.gather(*(resolve(item) for item in visible))
+    return difficulties
 
 
 async def draw_map_info(
@@ -207,7 +284,7 @@ async def draw_map_info(
     if beatmapset is None:
         raise ValueError("谱面信息缺少谱面组数据")
 
-    mod_names = [name.upper() for name in mods]
+    mod_names = [name.upper() for name in mods if name.upper() != "NM"]
     mode = int(normalize_map_mode(target_mode, api_map.mode_int)) if target_mode is not None else api_map.mode_int
     beatmapset_task = asyncio.create_task(get_beatmapsets_info(api_map.beatmapset_id))
     try:
@@ -235,45 +312,19 @@ async def draw_map_info(
     raw_set = raw_map.get("beatmapset") or {}
     rating, rating_votes, rating_distribution = _rating_payload(raw_set)
     failtimes = raw_map.get("failtimes") or {}
-    if full_beatmapset is not None:
-        difficulties = [
-            {
-                "id": item.id,
-                "version": item.version,
-                "stars": performance["stars"] if item.id == current.id else item.difficulty_rating,
-                "current": item.id == current.id,
-            }
-            for item in full_beatmapset.beatmaps
-        ]
-    else:
-        raw_difficulties = raw_set.get("beatmaps") or []
-        difficulties = [
-            {
-                "id": item.get("id"),
-                "version": item.get("version") or "Difficulty",
-                "stars": (
-                    performance["stars"] if item.get("id") == current.id else float(item.get("difficulty_rating") or 0)
-                ),
-                "current": item.get("id") == current.id,
-            }
-            for item in raw_difficulties
-        ]
-    if not difficulties:
-        difficulties = [
-            {
-                "id": current.id,
-                "version": current.version,
-                "stars": performance["stars"],
-                "current": True,
-            }
-        ]
+    set_details = full_beatmapset.model_dump() if full_beatmapset is not None else raw_set
+    owners = api_map.owners or []
+    # The stored creator credit can predate a rename. Use the same account name as the difficulty tabs.
+    mapper_names = _related_user_names(set_details)
+    mapper_names.update({owner.id: owner.username for owner in owners if owner.username})
     resource_tasks = [
         beatmap_background_data_uri(
             original.id,
             original.beatmapset_id,
             f"https://assets.ppy.sh/beatmaps/{original.beatmapset_id}/covers/cover@2x.jpg",
         ),
-        cached_avatar_data_uri(original.user_id),
+        cached_avatar_data_uri(beatmapset.user_id),
+        _resolve_difficulties(api_map, set_details, performance, mod_names, target_mode),
     ]
     if scenario is not None:
         resource_tasks.append(
@@ -286,39 +337,41 @@ async def draw_map_info(
             )
         )
     resources = await asyncio.gather(*resource_tasks)
-    cover, avatar = resources[:2]
-    scenario_report = resources[2] if scenario is not None else None
-    mod_images = {
-        name: file_data_uri(MOD_PATH / f"{name}.png", "image/png")
-        for name in mod_names
-        if (MOD_PATH / f"{name}.png").exists()
-    }
+    cover, avatar, difficulties = resources[:3]
+    scenario_report = resources[3] if scenario is not None else None
+    length_ratio = current.total_length / original.total_length if original.total_length else 1.0
 
     payload = {
-        "mod_images": mod_images,
         "set": {
             "id": beatmapset.id,
             "title": beatmapset.title,
             "title_unicode": beatmapset.title_unicode,
             "artist": beatmapset.artist,
             "artist_unicode": beatmapset.artist_unicode,
-            "creator": beatmapset.creator,
+            "creator": mapper_names.get(beatmapset.user_id, beatmapset.creator),
             "user_id": beatmapset.user_id,
             "source": beatmapset.source,
             "status": original.status,
             "ranked_date": (beatmapset.ranked_date or "")[:10].replace("-", "."),
+            "plays": beatmapset.play_count,
             "favourites": beatmapset.favourite_count,
             "tags": beatmapset.tags.split() if beatmapset.tags else [],
+            "community_tags": _community_tags(set_details, api_map.id),
             "genre": _named_metadata(raw_set, "genre", GENRE_NAMES),
             "language": _named_metadata(raw_set, "language", LANGUAGE_NAMES),
-            "nominations": _nominations_text(full_beatmapset.model_dump() if full_beatmapset is not None else raw_set),
+            "nominations": _nominations_text(set_details),
             "cover": cover,
             "avatar": avatar,
         },
         "map": {
             "id": current.id,
             "version": current.version,
+            "owners": [owner.username for owner in owners]
+            if any(owner.id != beatmapset.user_id for owner in owners)
+            else [],
             "mode_int": current.mode_int,
+            "lazer_only": bool(raw_map.get("lazer_only")),
+            "converted": current.mode_int != api_map.mode_int,
             "stars": performance["stars"],
             "original_stars": performance["original_stars"],
             "ss_pp": performance["ss_pp"],
@@ -327,7 +380,7 @@ async def draw_map_info(
             "bpm": current.bpm or 0,
             "original_bpm": original.bpm or 0,
             "duration": duration_text(current.total_length),
-            "drain_duration": duration_text(current.hit_length),
+            "drain_duration": duration_text(original.hit_length * length_ratio),
             "max_combo": performance["max_combo"],
             "objects": current.count_circles + current.count_sliders + current.count_spinners,
             "circles": current.count_circles,
@@ -335,13 +388,14 @@ async def draw_map_info(
             "spinners": current.count_spinners,
             "plays": current.playcount,
             "passes": current.passcount,
-            "mods": [name for name in mod_names if name in mod_images],
-            "stats": _mode_stats(original, current),
+            "mods": mod_names,
+            "stats": _mode_stats(original, current, current_ruleset),
             "object_labels": OBJECT_LABELS[mode],
             "rating": rating,
             "rating_votes": rating_votes,
             "rating_distribution": rating_distribution,
             "fail_points": failtimes.get("fail") or [],
+            "exit_points": failtimes.get("exit") or [],
         },
         "difficulties": difficulties,
         "scenario": _scenario_payload(scenario_report) if scenario_report is not None else None,

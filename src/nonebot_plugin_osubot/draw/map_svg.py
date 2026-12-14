@@ -5,520 +5,811 @@
 
 from __future__ import annotations
 
-from .svg_components import STAR_STOPS, fitted_text, image, mod_strip, number, star_color, text
-from .svg_render import escape_text, render_svg_jpeg_async, text_width, truncate_text
+from functools import partial
+from itertools import groupby, zip_longest
+from math import pi
+
+from .svg_components import STAR_STOPS, fitted_text, image, number, rank_seal, text
+from .svg_render import CARD_ASSETS, escape_text, file_data_uri, fit_text, render_svg_jpeg_async, text_width
 
 
-WIDTH = 1400
-MAP_WIDTH = 1440
-MAP_HEIGHT = 920
-PINK = "#ff4d96"
-CYAN = "#43d5df"
-PANEL = "#101b28"
-MODE_NAMES = ("STANDARD", "TAIKO", "CATCH", "MANIA")
+MAP_WIDTH = 1800
 MODE_GLYPHS = ("\ue800", "\ue803", "\ue801", "\ue802")
-STATUS_NAMES = {
-    "ranked": "已上架",
-    "approved": "已批准",
-    "loved": "社区喜爱",
-    "qualified": "已过审",
-    "pending": "待定",
-    "graveyard": "坟场",
-    "wip": "制作中",
-}
+
+# A full-colour cover and a separate light canvas keep the lettering legible
+# independently of the illustration. The set view above retains its own palette.
+_MARGIN = 72
+_RIGHT = MAP_WIDTH - _MARGIN
+_COVER_SIZE = (MAP_WIDTH, 1064)
+_SET_COVER_SIZE = (MAP_WIDTH, 712)
+_SET_ROW_HEIGHT = 118
+_STATS_TOP = _COVER_SIZE[1]
+_CHARTS_TOP = _STATS_TOP + 468
+_CHARTS_HEIGHT = 424
+_TAG_HEIGHT = 112
+MAP_HEIGHT = _CHARTS_TOP + _CHARTS_HEIGHT + _TAG_HEIGHT
+_ATTR_LEFT = 1002
+
+_INK = "#ffffff"
+_BODY = "#f5f3f5"
+_MUTED = "#cecad3"
+_ROSE = "#ff94cc"
+_VIOLET = "#b9acff"
+_AQUA = "#93eac7"
+_GOLD = "#f6b923"
+_EDGE = "#ffffff3d"
+_STAGE = "#211e29"
+_RULESETS = (("标准模式", "STD"), ("太鼓模式", "TAIKO"), ("接水果模式", "CTB"), ("键盘模式", "MANIA"))
+_CARD_FONT = "torus"
+_SEMIBOLD = "torus-semibold"
+_BOLD = "torus-bold"
+_card_width = partial(text_width, font_kind=_CARD_FONT)
+_card_fit = partial(fit_text, font_kind=_CARD_FONT)
+_card_fitted = partial(fitted_text, font_kind=_CARD_FONT)
+_headline = partial(text, font_kind=_SEMIBOLD)
 
 
-def _cover_use(
-    prefix: str,
-    x: float,
-    y: float,
-    width: float,
-    height: float,
-    *,
-    clip: str | None = None,
-) -> str:
-    scale = max(width / WIDTH, height / 900)
-    render_width, render_height = WIDTH * scale, 900 * scale
-    offset_x = x + (width - render_width) / 2
-    offset_y = y + (height - render_height) / 2
-    use = f'<use href="#{prefix}-cover-source" transform="translate({offset_x} {offset_y}) scale({scale})"/>'
-    return f'<g clip-path="url(#{clip})">{use}</g>' if clip else use
+def _line(y: int) -> str:
+    return f'<path d="M{_MARGIN} {y}H{_RIGHT}" stroke="{_EDGE}" stroke-width="1.5"/>'
 
 
-def _background(cover: str | None, height: int, prefix: str, *, external_canvas: bool = False) -> str:
-    left_width, left_height = (580, 420) if prefix == "map" else (404, 314)
-    cover_source = (
-        f'<image id="{prefix}-cover-source" href="{escape_text(cover)}" x="0" y="0" width="{WIDTH}" height="900" preserveAspectRatio="xMidYMid slice"/>'
-        if cover
-        else ""
-    )
-    cover_layer = _cover_use(prefix, 0, 0, WIDTH, height) if cover and not external_canvas else ""
-    return f"""
-<defs>{cover_source}<clipPath id="{prefix}-left"><rect x="17" y="61" width="{left_width}" height="{left_height}" rx="23"/></clipPath><linearGradient id="{prefix}-shade" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#050f19" stop-opacity=".92"/><stop offset=".58" stop-color="#08121d" stop-opacity=".8"/><stop offset="1" stop-color="#141527" stop-opacity=".84"/></linearGradient><pattern id="{prefix}-texture" width="4" height="4" patternUnits="userSpaceOnUse"><circle cx="1" cy="1" r=".65" fill="#fff" opacity=".06"/></pattern></defs>
-{cover_layer}<rect width="{WIDTH}" height="{height}" fill="url(#{prefix}-shade)"/><rect width="{WIDTH}" height="{height}" fill="url(#{prefix}-texture)"/>
-<rect width="{WIDTH}" height="44" fill="#040d16aa"/><line y1="44" x2="{WIDTH}" y2="44" stroke="#ffffff22"/>
-"""
-
-
-def _panel(x: float, y: float, width: float, height: float, *, radius: float = 18) -> str:
-    return (
-        f'<rect x="{x}" y="{y}" width="{width}" height="{height}" rx="{radius}" fill="#08141fc9" stroke="#ffffff22"/>'
-    )
-
-
-def _left_identity(payload: dict, *, map_card: bool, card_height: int | None = None) -> str:
-    beatmapset = payload["set"]
-    cover_height = 420 if map_card else 314
-    left_width = 580 if map_card else 404
-    x = 17
-    cover_y = 61
-    avatar_x = 41
-    creator_y = cover_y + cover_height + 28
-    title = beatmapset.get("title_unicode") or beatmapset["title"]
-    artist = beatmapset.get("artist_unicode") or beatmapset["artist"]
-    status = STATUS_NAMES.get(str(beatmapset.get("status") or "").lower(), str(beatmapset.get("status") or ""))
-    if map_card:
-        badge = f'<rect x="{x + 18}" y="{cover_y + 16}" width="86" height="28" rx="0" fill="#06101bd8"/><rect x="{x + 18}" y="{cover_y + 16}" width="3" height="28" fill="{CYAN}"/>{text(x + 61, cover_y + 35, status, 11, anchor="middle", weight=700)}'
-        star = float(payload["map"]["stars"])
-        badge += f'<rect x="{x + left_width - 105}" y="{cover_y + 16}" width="78" height="29" rx="15" fill="{star_color(star)}" stroke="#ffffff55"/>{text(x + left_width - 66, cover_y + 36, "★ " + number(star, 2), 13, fill="#101925" if star < 6.5 else "#ffd966", anchor="middle", weight=700)}'
-        note = f"来源 · {beatmapset.get('source')}" if beatmapset.get("source") else ""
+def _header_art(cover: str | None, external_background: bool, size: tuple[int, int] = _COVER_SIZE) -> str:
+    width, height = size
+    # Leave the artwork unobscured on the right, with the same reading column as /pr.
+    if cover:
+        art = "" if external_background else image(cover, 0, 0, width, height)
     else:
-        difficulties = payload["difficulties"][:20]
-        minimum, maximum = float(difficulties[0]["stars"]), float(difficulties[-1]["stars"])
-        badge = f'<rect x="{x + 18}" y="{cover_y + 18}" width="86" height="28" fill="#06101bd8"/><rect x="{x + 18}" y="{cover_y + 18}" width="3" height="28" fill="{CYAN}"/>{text(x + 61, cover_y + 37, status, 11, anchor="middle", weight=700)}'
-        badge += text(x + left_width - 22, cover_y + 30, "难度范围", 9, anchor="end") + text(
-            x + left_width - 22, cover_y + 54, f"{minimum:.2f}–{maximum:.2f}★", 17, anchor="end", weight=700
-        )
-        note = ""
-    creator_right = x + left_width - 24
-    prefix = "map" if map_card else "bmap"
+        art = f'<rect width="{width}" height="{height}" fill="url(#fallback-art)"/>'
+    top_stop = '<stop offset=".10" stop-color="#080609" stop-opacity=".50"/>' if size == _SET_COVER_SIZE else ""
     return f"""
-<rect x="{x}" y="{cover_y}" width="{left_width}" height="{card_height or (782 if map_card else 822)}" rx="23" fill="#0a1520" stroke="#ffffff24"/>
-{_cover_use(prefix, x, cover_y, left_width, cover_height, clip=f"{prefix}-left") if beatmapset.get("cover") else ""}
-<rect x="{x}" y="{cover_y}" width="{left_width}" height="{cover_height}" fill="url(#left-cover-shade)" clip-path="url(#{prefix}-left)"/>
-{badge}
-{fitted_text(x + 24, cover_y + cover_height - 66, title, 43 if map_card else 36, left_width - 48, weight=700)}
-{fitted_text(x + 24, cover_y + cover_height - 34, "by " + artist, 17, left_width - 48, fill="#dde5ea")}
-{text(x + 24, cover_y + cover_height - 13, note, 9, fill="#ffffffcc") if note else ""}
-<defs><clipPath id="{prefix}-creator"><circle cx="{avatar_x + 23}" cy="{creator_y + 23}" r="23"/></clipPath><linearGradient id="left-cover-shade" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#05101a" stop-opacity=".25"/><stop offset="1" stop-color="#07101b" stop-opacity=".9"/></linearGradient></defs>
-<circle cx="{avatar_x + 23}" cy="{creator_y + 23}" r="27" fill="#43d5df22"/><circle cx="{avatar_x + 23}" cy="{creator_y + 23}" r="24" fill="#152430" stroke="{CYAN}" stroke-width="2"/>{image(beatmapset.get("avatar"), avatar_x, creator_y, 46, 46, clip=prefix + "-creator")}
-{text(99, creator_y + 15, "谱面作者", 10, fill="#ffffffbb")}{fitted_text(99, creator_y + 38, beatmapset["creator"], 18, 235 if map_card else 150, weight=700)}
-{text(creator_right, creator_y + 15, "上架时间" if map_card else "来源", 10, fill="#ffffffbb", anchor="end")}{fitted_text(creator_right, creator_y + 38, beatmapset.get("ranked_date") if map_card else beatmapset.get("source") or "原创曲目", 14, 170, anchor="end")}
-<line x1="{x + 20}" y1="{creator_y + 62}" x2="{x + left_width - 20}" y2="{creator_y + 62}" stroke="#ffffff22"/>
+<defs>
+  <linearGradient id="fallback-art" x2="1" y2=".6">
+    <stop stop-color="#502d64"/><stop offset=".56" stop-color="#6f518d"/><stop offset="1" stop-color="#317397"/>
+  </linearGradient>
+  <linearGradient id="side">
+    <stop stop-color="#100f16" stop-opacity=".98"/><stop offset=".12" stop-color="#100f16" stop-opacity=".93"/>
+    <stop offset=".32" stop-color="#100d14" stop-opacity=".72"/><stop offset=".58" stop-color="#080609" stop-opacity=".04"/>
+    <stop offset="1" stop-color="#080609" stop-opacity="0"/>
+  </linearGradient>
+  <linearGradient id="band" x2="0" y2="1">
+    <stop stop-color="#080609" stop-opacity=".64"/>{top_stop}<stop offset=".21" stop-color="#080609" stop-opacity="0"/>
+    <stop offset=".51" stop-color="#080609" stop-opacity="0"/><stop offset=".70" stop-color="#100e15" stop-opacity=".59"/>
+    <stop offset="1" stop-color="{_STAGE}"/>
+  </linearGradient>
+</defs>
+{art}
+<g data-role="map-artwork-shade">
+  <rect width="{width}" height="{height}" fill="url(#side)"/>
+  <rect width="{width}" height="{height}" fill="url(#band)"/>
+</g>
 """
 
 
-def _metric(x: float, y: float, label: str, value: str, *, color: str = CYAN, width: float = 125) -> str:
-    return f'<rect x="{x}" y="{y}" width="4" height="42" fill="{color}"/>{text(x + 12, y + 13, label, 10, fill="#ffffffcc", weight=700)}{fitted_text(x + 12, y + 39, value, 20, width - 12, weight=700)}'
+def _masthead(beatmapset: dict, beatmap: dict | None = None) -> str:
+    name, code = ("谱面集", "BEATMAPSET") if beatmap is None else _RULESETS[int(beatmap.get("mode_int") or 0)]
+    date = beatmapset.get("ranked_date")
+    if beatmap is None and not date and beatmapset.get("last_updated"):
+        date = "更新 " + beatmapset["last_updated"]
+    plays, favourites = number(beatmapset.get("plays")), number(beatmapset.get("favourites"))
+    end = _RIGHT - (_card_width(date, 24) + 58 if date else 0)
+    heart = end - _card_width(favourites, 22) - 36
+    play = heart - _card_width(plays, 22) - 78
+    meta = f"""
+<g stroke="#ffffff" stroke-width="2.5" fill="none">
+  <circle cx="{play + 12}" cy="72" r="11"/>
+  <path d="M{play + 10} 67v10l7-5Z" stroke="none" fill="#fff"/>
+</g>
+{text(play + 36, 80, plays, 22)}
+<path transform="translate({heart} 60)" d="M12 22C9 18 1 13 1 7a6 6 0 0 1 11-3 6 6 0 0 1 11 3C23 13 15 18 12 22Z" fill="{_ROSE}"/>
+{text(end, 80, favourites, 22, anchor="end")}
+"""
+    if date:
+        meta += f'<path d="M{end + 30} 60v23" stroke="{_EDGE}" stroke-width="2"/>'
+        meta += text(_RIGHT, 80, date, 24, anchor="end")
+    return f"""
+<g data-role="masthead">
+  {text(_MARGIN, 84, "osu!", 44, font_kind=_BOLD, fill=_ROSE)}
+  <path d="M{_MARGIN + 103} 56v29" stroke="white" stroke-opacity=".4" stroke-width="2"/>
+  {_headline(_MARGIN + 127, 80, f"{name}  ·  {code}", 22)}
+  {meta}
+</g>"""
 
 
-def _scenario_panel(scenario: dict, y: float = 860) -> str:
-    points = scenario.get("points") or []
-    gap = 10
-    card_width = (711 - gap * max(0, len(points) - 1)) / max(1, len(points))
-    cards = []
-    for index, point in enumerate(points):
-        x = 642 + index * (card_width + gap)
-        selected = bool(point.get("selected"))
-        color = PINK if selected else CYAN
-        cards.append(
-            f'<g data-role="scenario-point" data-selected="{str(selected).lower()}"><rect x="{x}" y="{y + 59}" width="{card_width}" height="81" rx="12" fill="{color}18" stroke="{color if selected else "#ffffff24"}" stroke-width="{2 if selected else 1}"/>{text(x + card_width / 2, y + 84, number(point["accuracy"], 2) + "%", 11, fill="#ffffffbb", anchor="middle", weight=700)}{text(x + card_width / 2, y + 119, number(point["pp"], 1), 22, fill=color, anchor="middle", weight=700)}{text(x + card_width / 2, y + 134, "PP", 8, fill="#ffffff88", anchor="middle")}</g>'
-        )
-    summary = f"目标 {number(scenario['pp'], 1)} PP · {number(scenario['stars'], 2)}★"
-    return f'<g data-role="performance-scenario">{_panel(612, y, 771, 158)}{text(642, y + 27, "PP 情景计算", 16, weight=700)}{text(642, y + 48, scenario["label"], 10, fill="#ffffffbb")}{text(1355, y + 30, summary, 15, fill=PINK, anchor="end", weight=700)}{"".join(cards)}</g>'
+_HIGH_STOPS = ((9, "#f6f05c"), (9.9, "#ff8068"), (10.6, "#ff4e6f"), (11.5, "#c645b8"), (12.4, "#6563de"))
 
 
-def _build_map_svg_legacy(payload: dict, *, external_background: bool = False) -> tuple[str, int]:
+def _star_tint(value: float, stops: tuple) -> str:
+    """The player card interpolates in linear light, including the colour of stars above 9★."""
+    for (low, left), (high, right) in zip(stops, stops[1:]):
+        if value <= high:
+            t = max(0, (value - low) / (high - low))
+            rgb = [
+                round(((1 - t) * int(left[i : i + 2], 16) ** 2.2 + t * int(right[i : i + 2], 16) ** 2.2) ** (1 / 2.2))
+                for i in (1, 3, 5)
+            ]
+            return "#{:02x}{:02x}{:02x}".format(*rgb)
+    return stops[-1][1]
+
+
+def _star_badge(stars: float, x: float, cy: float, *, large: bool = False) -> str:
+    width, height = (118, 41) if large else (92, 32)
+    if stars >= 10:
+        width += 14
+    base = _star_tint(stars, STAR_STOPS) if stars >= 0.1 else "#aaaaaa"
+    ink = "#15131a" if stars < 6.5 else _star_tint(stars, _HIGH_STOPS)
+    label = f"{stars:.2f}"
+    size = round(height * 0.61)
+    symbol = round(height * 0.48)
+    icon_width = _card_width("★", symbol)
+    left = x + (width - icon_width - 4 - _card_width(label, size, font_kind=_BOLD)) / 2
+    return f"""
+<rect data-role="star-pill" x="{x}" y="{cy - height / 2}" width="{width}" height="{height}" rx="{height / 2}" fill="{base}"/>
+{text(left, cy + height * 0.20, "★", symbol, fill=ink)}
+{text(left + icon_width + 4, cy + height * 0.23, label, size, fill=ink, font_kind=_BOLD)}
+"""
+
+
+def _status_badge(status: str, x: float, cy: int) -> str:
+    ink = {
+        "RANKED": "#88ff82",
+        "APPROVED": "#b6f08d",
+        "LOVED": "#ff9ac8",
+        "QUALIFIED": "#88dcec",
+        "PENDING": "#f2cf7a",
+    }.get(status, _MUTED)
+    width = _card_width(status, 19, font_kind=_BOLD) + 32
+    return f"""
+<rect x="{x}" y="{cy - 16}" width="{width}" height="32" rx="16" fill="#160b0e" fill-opacity=".88" stroke="{ink}" stroke-opacity=".75" stroke-width="1.8"/>
+{text(x + width / 2, cy + 7, status, 19, font_kind=_BOLD, anchor="middle", fill=ink)}
+"""
+
+
+def _mod_labels(mods: list[str], x: float, baseline: int) -> str:
+    """Lightweight glyphs and acronyms in the score card's text row."""
+    parts = []
+    mods = [m for m in mods if m != "NM"]
+    if not mods:
+        return ""
+    size = min(24, max(15, round(610 / (len(mods) * 3.7))))
+    parts.append(f'<path d="M{x} {baseline - 22}v26" stroke="{_EDGE}" stroke-width="2"/>')
+    x += 24
+    for mod in mods:
+        name = "V2" if mod == "SV2" else mod
+        path = CARD_ASSETS / f"{name}.png"
+        if name.isascii() and name.isalnum() and path.is_file():
+            parts.append(image(file_data_uri(path), x, baseline - size + 3, size, size, contain=True))
+            x += size + 6
+        parts.append(text(x, baseline, mod, size, fill=_BODY))
+        x += _card_width(mod, size) + 20
+    return "".join(parts)
+
+
+def _header_label(
+    x: float,
+    baseline: int,
+    value: str,
+    width: float,
+    size: int,
+    minimum: int,
+    *,
+    font: str = _SEMIBOLD,
+    fill: str = _INK,
+) -> tuple[str, float]:
+    """Fit two lines when needed, returning their right edge for adjacent badges."""
+    size = _card_fit(value, width, size, minimum, font_kind=font)
+    lines = _wrap_text(value, width, size, font_kind=font)
+    while len(lines) > 2 and size > max(16, minimum - 6):
+        size -= 1
+        lines = _wrap_text(value, width, size, font_kind=font)
+    if len(lines) > 2:
+        lines = [lines[0], lines[1] + "…"]
+    right = 0.0
+    parts = []
+    for index, line in enumerate(lines):
+        y = baseline - (len(lines) - index - 1) * (size + 8)
+        parts.append(_card_fitted(x, y, line, size, width, fill=fill, font_kind=font))
+        right = max(right, _card_width(line, size, font_kind=font))
+    return "".join(parts), x + min(width, right)
+
+
+def _map_hero(payload: dict, *, inline: bool = False) -> str:
+    beatmap = payload["map"]
+    bpm = number(beatmap.get("bpm"), 1).removesuffix(".0")
+    original = number(beatmap.get("original_bpm"), 1).removesuffix(".0")
+    bpm_note = f"{60000 / beatmap['bpm']:.0f} ms/拍" if (beatmap.get("bpm") or 0) > 0 else ""
+    if beatmap.get("original_bpm") and original != bpm:
+        bpm_note = f"原 {original}  ·  {bpm_note}"
+    values = [
+        ("BPM", bpm, bpm_note),
+        ("时长", str(beatmap.get("duration") or "—"), ""),
+        ("物件数", number(beatmap.get("objects")), ""),
+        ("最大连击", number(beatmap.get("max_combo")) + "x", ""),
+    ]
+    if beatmap.get("mode_int") == 3:
+        ratio = (beatmap.get("sliders") or 0) / max(1, beatmap.get("objects") or 0)
+        values.append(("LN占比", f"{ratio:.1%}", ""))
+    parts = []
+    x = _MARGIN
+    step = (_RIGHT - _MARGIN + 64) / len(values)
+    for i, (label, value, note) in enumerate(values):
+        if inline:
+            suffix = {"物件数": "物件", "时长": "", "最大连击": ""}.get(label, label)
+            item = " ".join(filter(None, (value, suffix)))
+            content = text(x, 381, item, 25, fill=_BODY)
+            x += _card_width(item, 25) + 24
+            if note:
+                content += text(x - 12, 380, note, 19, fill=_MUTED)
+                x += _card_width(note, 19) + 12
+            if i + 1 < len(values):
+                content += f'<circle cx="{x}" cy="372" r="2.8" fill="{_BODY}"/>'
+                x += 24
+        else:
+            x = _MARGIN + i * step
+            content = text(x, 892, label, 25, fill=_BODY)
+            content += _headline(x, 974, value, _card_fit(value, step - 96, 58, 34, font_kind=_SEMIBOLD))
+            if note:
+                content += _card_fitted(x + 80, 892, note, _card_fit(note, step - 160, 20, 16), step - 160, fill=_MUTED)
+            if i:
+                content += f'<path d="M{x - 60} 860v134" stroke="{_EDGE}" stroke-width="2"/>'
+        parts.append(f'<g data-role="map-quick-metric">{content}</g>')
+    return "".join(parts)
+
+
+def _mapper_credits(beatmapset: dict, beatmap: dict | None = None, *, cy: int) -> str:
+    creator = beatmapset.get("creator") or "—"
+    authors = (beatmap or {}).get("owners") or []
+    avatar = beatmapset.get("avatar")
+    portrait = (
+        image(avatar, _MARGIN, cy - 32, 64, 64, clip="mapper-portrait")
+        if avatar
+        else _headline(_MARGIN + 32, cy + 10, creator[0], 28, anchor="middle")
+    )
+    x = _MARGIN + 84
+    name, _ = _header_label(x, cy + 3, creator, 312, 31, 21)
+    label = "谱面集作者" if beatmap is None else "谱面组作者" if authors else "谱师"
+    credits = name + text(x, cy + 36, label, 20, fill=_MUTED)
+    detail = " / ".join(authors) if beatmap is not None else beatmapset.get("source")
+    if detail:
+        x += min(312, max(150, _card_width(creator, 31, font_kind=_SEMIBOLD))) + 62
+        names, _ = _header_label(x, cy + 3, detail, 948 - x, 28, 19)
+        credits += names + text(x, cy + 36, "难度作者" if authors else "来源", 20, fill=_MUTED)
+    return f"""
+<defs><clipPath id="mapper-portrait"><circle cx="{_MARGIN + 32}" cy="{cy}" r="32"/></clipPath></defs>
+<circle cx="{_MARGIN + 32}" cy="{cy}" r="32" fill="#3e3846"/>{portrait}
+{credits}
+"""
+
+
+def _song_details(payload: dict, *, picker: bool) -> str:
     beatmapset, beatmap = payload["set"], payload["map"]
-    mods = [str(mod) for mod in beatmap.get("mods") or [] if str(mod).upper() != "NM"]
-    stats = beatmap.get("stats") or []
-    star_delta = float(beatmap.get("stars") or 0) - float(beatmap.get("original_stars") or 0)
-    has_star_change = abs(star_delta) >= 0.005
-    star_value_color = "#ff6b81" if star_delta > 0.005 else "#63d98b" if star_delta < -0.005 else "#ffffff"
-    stats_panel_y = 200
-    stats_panel_height = 468
-    stats_start_y = stats_panel_y + 57
-    stats_area_bottom = 592
-    stats_step = (stats_area_bottom - stats_start_y) / max(1, len(stats))
-    tag_value = beatmapset.get("tags") or []
-    if isinstance(tag_value, list):
-        tag_value = " ".join(str(item) for item in tag_value)
-    tag_lines = _wrap_text(tag_value, 520, 11)
-    scenario = payload.get("scenario")
-    height = max(1038 if scenario else 860, 790 + len(tag_lines) * 17)
-    objects = (beatmap.get("circles") or 0, beatmap.get("sliders") or 0, beatmap.get("spinners") or 0)
-    total_objects = max(1, sum(objects))
-    dimension_max = 11 if any(max(float(stat["before"] or 0), float(stat["after"] or 0)) > 10 for stat in stats) else 10
-    stats_svg = []
+    title = beatmapset.get("title_unicode") or beatmapset.get("title") or "—"
+    artist = beatmapset.get("artist_unicode") or beatmapset.get("artist") or "—"
+    version = beatmap.get("version") or "—"
+    status = str(beatmapset.get("status") or "unknown").upper()
+    title_text, _ = _header_label(_MARGIN, 242, title, 1120, 74, 38, font=_BOLD)
+    version_text, end = _header_label(_MARGIN, 320, version, 692, 33, 22)
+    ids = f"BID {beatmap.get('id') or '—'}    /    SID {beatmapset.get('id') or '—'}"
+    if beatmap.get("converted"):
+        ids = "转谱   " + ids
+    stars = float(beatmap.get("stars") or 0)
+    return f"""
+{_card_fitted(_MARGIN, 150, artist, _card_fit(artist, 970, 32, 20), 970, fill=_BODY, role="map-artist")}
+<g data-role="map-title">{title_text}</g>
+<g data-role="current-difficulty">
+  {version_text}
+  {_star_badge(stars, end + 24, 308, large=True)}
+  {_status_badge(status, end + (178 if stars >= 10 else 164), 308)}
+</g>
+{_map_hero(payload, inline=picker)}
+{_mapper_credits(beatmapset, beatmap, cy=468 if picker else 429)}
+{text(_RIGHT, 742 if picker else 712, ids, 23, fill=_BODY, anchor="end")}
+{_line(795)}
+"""
+
+
+def difficulty_window(difficulties: list[dict]) -> tuple[int, list[dict]]:
+    """Keep the calculated difficulties and the five visible tabs in sync."""
+    active = next((i for i, item in enumerate(difficulties) if item.get("current")), 0)
+    start = max(0, min(active - 2, len(difficulties) - 5))
+    return active, difficulties[start : start + 5]
+
+
+def _difficulty_list_svg(difficulties: list[dict], beatmap: dict) -> str:
+    active, visible = difficulty_window(difficulties)
+    tabs = [
+        text(_MARGIN, 858, "同组难度", 24, fill=_BODY),
+        text(_RIGHT, 858, f"{active + 1} / {len(difficulties)}", 23, fill=_MUTED, anchor="end"),
+    ]
+    step = (_RIGHT - _MARGIN + 42) / len(visible)
+    width = step - 46
+    for i, item in enumerate(visible):
+        selected = item is difficulties[active]
+        x = _MARGIN + i * step
+        mode = int(item.get("mode") or 0)
+        sr = float(item.get("stars") or 0)
+        if selected:
+            mode = int(beatmap.get("mode_int", mode))
+            sr = float(beatmap.get("stars", sr))
+        ink = _ROSE if selected else _BODY
+        name = item.get("version") or "—"
+        name_svg, _ = _header_label(x + 42, 915, name, width - 42, 28 if selected else 24, 18, fill=ink)
+        # Leave the same space for one- and two-digit star badges.
+        bid_x = x + 126
+        rating = _star_badge(sr, x, 960)
+        if item.get("fallback"):
+            rating += text(bid_x, 967, "原谱", 18, fill=_MUTED)
+            bid_x += 50
+        if item.get("id"):
+            bid = f"BID {item['id']}"
+            size = _card_fit(bid, x + width - bid_x, 20, 14)
+            rating += text(bid_x, 967, bid, size, fill=_MUTED, role="difficulty-bid")
+
+        authors = " / ".join(item.get("owners") or [])
+        credit = ""
+        if authors:
+            space = width - 30
+            size = _card_fit(authors, space, 21, 16)
+            credit = f"""
+<g transform="translate({x} 1000) scale(.83)" stroke="{_MUTED}" fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-width="2">
+  <path d="M3 21l4.9-1.2L20.6 7.1a2.5 2.5 0 0 0 0-3.5l-.2-.2a2.5 2.5 0 0 0-3.5 0L4.2 16.1 3 21ZM14.5 5.8l3.7 3.7M4.2 16.1l3.7 3.7"/>
+</g>
+{_card_fitted(x + 30, 1017, authors, size, space, fill=_MUTED, role="difficulty-owners")}"""
+        if i:
+            tabs.append(f'<path d="M{x - 24} 890v134" stroke="{_EDGE}" stroke-width="1.5"/>')
+        if selected:
+            tabs.append(f'<rect x="{x}" y="1046" width="{width}" height="4" rx="2" fill="{_ROSE}"/>')
+        tabs.append(f"""
+<g data-role="difficulty-tab" data-selected="{str(selected).lower()}">
+  {_mode_glyph(mode, x + 15, 917, ink, size=32)}
+  {name_svg}
+  {rating}
+  {credit}
+</g>""")
+    return "".join(tabs)
+
+
+def _map_params(payload: dict) -> str:
+    beatmap = payload["map"]
+    stars = float(beatmap.get("stars") or 0)
+    original = float(beatmap.get("original_stars", stars))
+    delta = stars - original
+    changed = abs(delta) >= 0.005
+    heading = "谱面属性 · 模组前后对比" if changed else "谱面属性"
+    heading_y = _STATS_TOP + 78
+    parts = [f'<g data-role="map-stats-panel">{text(_ATTR_LEFT, heading_y, heading, 26, fill=_INK)}']
+    if changed:
+        description = f"难度星级评定 {original:.2f} → {stars:.2f}"
+        if beatmap.get("mods"):
+            description += " · 模组加成: " + ", ".join(beatmap["mods"])
+        parts.append(
+            f'<g data-role="star-change-card"><title>{escape_text(description)}</title>'
+            + text(_RIGHT - 136, heading_y, "原 " + number(original, 2), 21, fill=_MUTED, anchor="end")
+            + text(_RIGHT, heading_y, f"★ {delta:+.2f}", 23, fill=_ROSE if delta > 0 else _AQUA, anchor="end")
+            + "</g>"
+        )
+    parts.append(_attributes(beatmap.get("stats") or []))
+    return "".join(parts) + "</g>"
+
+
+def _attributes(stats: list[dict]) -> str:
+    """Match the vertical meter order of the ruleset in song select."""
+    if not stats:
+        return ""
+    maximum = max([10.0] + [float(s[key]) for s in stats for key in ("before", "after")])
+    step = min(134, 360 / len(stats))
+    has_details = any(stat.get("detail") for stat in stats)
+    start = _ATTR_LEFT + (312 if has_details else 204)
+    show_originals = any(s["before"] != s["after"] for s in stats)
+    width = _RIGHT - start - (192 if show_originals else 110)
+    parts = [
+        f"""
+<defs>
+  <linearGradient id="attr-gradient" gradientUnits="userSpaceOnUse" x2="{width}">
+    <stop stop-color="#aea3d8"/><stop offset="1" stop-color="{_VIOLET}"/>
+  </linearGradient>
+</defs>"""
+    ]
     for index, stat in enumerate(stats):
-        y = stats_start_y + index * stats_step
-        before, after = float(stat["before"] or 0), float(stat["after"] or 0)
-        changed = abs(before - after) > 0.01
-        maximum = dimension_max
-        start_x, track_width = 720, 560
-        row_middle = y + stats_step / 2
-        origin = (
-            f'<circle cx="{start_x + before / maximum * track_width}" cy="{row_middle}" r="5" '
-            f'fill="#0b1622" stroke="{CYAN}" stroke-width="2"/>'
-            if changed
-            else ""
-        )
-        stats_svg.append(
-            f'<line x1="632" y1="{y}" x2="1363" y2="{y}" stroke="#ffffff13"/><line x1="{start_x}" y1="{row_middle}" x2="{start_x + track_width}" y2="{row_middle}" stroke="#ffffff30" stroke-width="2"/><line x1="{start_x}" y1="{row_middle - 5}" x2="{start_x}" y2="{row_middle + 5}" stroke="#ffffff35"/><line x1="{start_x + track_width / 2}" y1="{row_middle - 5}" x2="{start_x + track_width / 2}" y2="{row_middle + 5}" stroke="#ffffff35"/><line x1="{start_x + track_width}" y1="{row_middle - 5}" x2="{start_x + track_width}" y2="{row_middle + 5}" stroke="#ffffff35"/>{text(645, row_middle - 3, stat["key"], 18, weight=700)}{text(645, row_middle + 15, stat["name"], 10, fill="#ffffffcc")}{origin}<rect x="{start_x + after / maximum * track_width - 5}" y="{row_middle - 5}" width="10" height="10" transform="rotate(45 {start_x + after / maximum * track_width} {row_middle})" fill="{PINK if changed else CYAN}"/>{text(1355, row_middle + 6, number(after, 1), 20, fill=PINK if changed else "#fff", anchor="end", weight=700)}'
-        )
-    object_x = 720
-    object_width = 480
-    cursor = object_x
-    object_colors = (CYAN, PINK, "#ffc24d")
-    object_bar = []
-    for count, color in zip(objects, object_colors):
-        width = count / total_objects * object_width
-        object_bar.append(f'<rect x="{cursor}" y="616" width="{width}" height="10" fill="{color}"/>')
-        cursor += width
-    title_mods_svg = ""
-    if mods:
-        mod_icon_size, mod_max_width = 28, 400
-        mod_icon_width = mod_icon_size * 45 / 32
-        visible_mods = mods[: int(mod_max_width // mod_icon_width)]
-        mods_width = len(visible_mods) * mod_icon_width
-        mods_x = 1360 - mods_width
-        title_mods_svg = f'<g data-role="map-title-mods">{mod_strip(visible_mods, {}, x=mods_x, y=140, icon_size=mod_icon_size, max_width=mods_width, preserve_artwork_ratio=True)}</g>'
-    stats_header = f"""
-{text(646, stats_panel_y + 29, "谱面参数 · 模组前后对比" if has_star_change else "谱面参数", 16, weight=700)}
-{text(720, stats_panel_y + 53, "0", 9, fill="#ffffff99", anchor="middle")}{text(1000, stats_panel_y + 53, number(dimension_max / 2, 1), 9, fill="#ffffff99", anchor="middle")}{text(1280, stats_panel_y + 53, number(dimension_max), 9, fill="#ffffff99", anchor="middle")}{text(1355, stats_panel_y + 53, "当前", 9, fill="#ffffff99", anchor="end")}
-"""
-    overview_y = 590
-    tags_svg = text(41, overview_y + 154, "标签", 10, fill=CYAN, weight=700)
-    tags_svg += "".join(
-        text(41, overview_y + 178 + line_index * 17, line, 11, fill="#ffffffcc")
-        for line_index, line in enumerate(tag_lines)
-    )
-    scenario_svg = _scenario_panel(scenario) if scenario else ""
-    svg = f"""<svg xmlns="http://www.w3.org/2000/svg" width="{WIDTH}" height="{height}" viewBox="0 0 {WIDTH} {height}">{_background(beatmapset.get("cover"), height, "map", external_canvas=external_background)}
-{text(25, 29, "OSU! / 谱面资料", 11, fill=CYAN, weight=700)}{text(1375, 29, f"谱面 {beatmap['id']} · 谱面组 {beatmapset['id']}", 13, anchor="end", weight=700)}
-{_left_identity(payload, map_card=True, card_height=height - 78)}
-{text(41, overview_y, "谱面概览", 17, weight=700)}{text(570, overview_y, f"谱面 {beatmap['id']}", 10, anchor="end")}
-{_metric(41, overview_y + 25, "游玩次数", number(beatmap.get("plays")), width=220)}{_metric(305, overview_y + 25, "通过次数", number(beatmap.get("passes")), color=PINK, width=220)}
-{_metric(41, overview_y + 88, "通过率", number((beatmap.get("passes") or 0) / max(1, beatmap.get("plays") or 0) * 100, 1) + "%", width=220)}{_metric(305, overview_y + 88, "收藏", number(beatmapset.get("favourites")), color=PINK, width=220)}
-<g data-role="map-tags">{tags_svg}</g>
-<defs><clipPath id="map-title-card-clip"><rect x="612" y="61" width="771" height="128" rx="22"/></clipPath></defs>{_panel(612, 61, 771, 128, radius=22)}<rect data-role="map-title-accent" x="612" y="61" width="8" height="128" fill="{PINK}" clip-path="url(#map-title-card-clip)"/>
-{text(643, 87, "BEATMAP / DIFFICULTY DETAIL", 9, fill=CYAN)}{fitted_text(643, 133, beatmap["version"], 34, 440, weight=700)}{text(643, 163, MODE_NAMES[int(beatmap["mode_int"])], 14, fill="#ffffffcc")}{title_mods_svg}
-{text(1170, 91, "星数", 9, fill="#ffffffcc", anchor="end")}{text(1170, 119, number(beatmap["stars"], 2) + "★", 19, fill=star_value_color, anchor="end", weight=700)}{text(1270, 91, "SS PP", 9, fill="#ffffffcc", anchor="end")}{text(1270, 119, number(beatmap["ss_pp"], 1), 19, fill=CYAN, anchor="end", weight=700)}{text(1360, 91, "最大连击", 9, fill="#ffffffcc", anchor="end")}{text(1360, 119, number(beatmap["max_combo"]) + "x", 19, anchor="end", weight=700)}
-<g data-role="map-stats-panel">{_panel(612, stats_panel_y, 771, stats_panel_height)}{stats_header}{"".join(stats_svg)}<line x1="632" y1="592" x2="1363" y2="592" stroke="#ffffff1a"/><g data-role="object-composition">{text(646, 625, "物件构成", 11, fill="#ffffffcc", weight=700)}{"".join(object_bar)}{text(1360, 625, f"{payload['map']['object_labels'][0]} {number(objects[0])}  ·  {payload['map']['object_labels'][1]} {number(objects[1])}  ·  {payload['map']['object_labels'][2]} {number(objects[2])}", 10, anchor="end")}</g></g>
-{_panel(612, 679, 771, 164)}{_metric(642, 711, "BPM", number(beatmap["bpm"], 1), width=180)}{_metric(880, 711, "时长", beatmap["duration"], color=PINK, width=180)}{_metric(1118, 711, "物件数", number(beatmap["objects"]), width=180)}{_metric(642, 777, "最大连击", number(beatmap["max_combo"]) + "x", color=PINK, width=180)}{_metric(880, 777, "谱面 ID", str(beatmap["id"]), width=180)}{_metric(1118, 777, "谱面组 ID", str(beatmapset["id"]), color=PINK, width=180)}{scenario_svg}</svg>"""
-    return svg, height
+        key = stat["key"]
+        cy = _STATS_TOP + 274 + (index - (len(stats) - 1) / 2) * step
+        label = text(_ATTR_LEFT, cy + 10, key, 26, fill=_BODY, weight=700)
+        label += _headline(_ATTR_LEFT + 92, cy + 8, stat.get("name", ""), 19, fill=_MUTED)
+        if stat.get("detail"):
+            label += text(start - 28, cy + 8, stat["detail"], 19, fill=_MUTED, anchor="end")
+        before, after = float(stat["before"]), float(stat["after"])
+        digits = 0 if key == "KEYS" else 1
+        changed = number(before, digits) != number(after, digits)
+        accent = _ROSE if after > before else _AQUA
+        old_x = max(0, before) / maximum * width
+        new_x = max(0, after) / maximum * width
+        overlay = ""
+        if changed:
+            label += text(_RIGHT - 94, cy + 8, number(before, digits) + " →", 20, fill=_MUTED, anchor="end")
+            overlay = (
+                f'<path d="M{old_x} 0H{new_x}" stroke="{accent}"/>'
+                f'<circle cx="{old_x}" cy="0" r="6" fill="{_STAGE}" stroke="{_BODY}" stroke-width="2"/>'
+            )
+        parts.append(f"""
+<g data-role="attribute">
+  {label}
+  {_headline(_RIGHT, cy + 12, number(after, digits), 33, anchor="end", fill=accent if changed else _INK)}
+  <g transform="translate({start} {cy})" stroke-width="10" stroke-linecap="round">
+    <path d="M0 0H{width}" stroke="#ffffff24"/>
+    <path d="M0 0H{new_x}" stroke="url(#attr-gradient)"/>
+    {overlay}
+  </g>
+</g>""")
+    return "".join(parts)
 
 
-def _map_panel(
-    x: float, y: float, width: float, height: float, *, radius: float = 16, stroke: str = "#ffffff22"
-) -> str:
-    return f'<rect x="{x}" y="{y}" width="{width}" height="{height}" rx="{radius}" fill="#08131fee" stroke="{stroke}"/>'
-
-
-def _section_title(x: float, y: float, value: str, *, hint: str = "", right: float | None = None) -> str:
-    suffix = text(right, y, hint, 9, fill="#8292a3", anchor="end") if hint and right is not None else ""
-    return f'<rect x="{x}" y="{y - 12}" width="3" height="13" rx="1.5" fill="{CYAN}"/>{text(x + 12, y, value, 13, weight=700)}{suffix}'
-
-
-def _sample_bars(values: list[float] | tuple[float, ...], count: int = 24) -> list[float]:
-    if not values:
-        return []
-    numeric = [max(0.0, float(value or 0)) for value in values]
-    if len(numeric) <= count:
-        return numeric
-    sampled = []
-    for index in range(count):
-        start = round(index * len(numeric) / count)
-        end = max(start + 1, round((index + 1) * len(numeric) / count))
-        sampled.append(max(numeric[start:end]))
-    return sampled
-
-
-def _map_cover_card(payload: dict) -> str:
-    beatmapset, beatmap = payload["set"], payload["map"]
-    title = beatmapset.get("title_unicode") or beatmapset.get("title") or ""
-    artist = beatmapset.get("artist_unicode") or beatmapset.get("artist") or ""
-    status = STATUS_NAMES.get(str(beatmapset.get("status") or "").lower(), str(beatmapset.get("status") or ""))
-    cover = beatmapset.get("cover")
-    mods = [str(value).upper() for value in beatmap.get("mods") or [] if str(value).upper() != "NM"]
-    tags = " ".join(str(value) for value in beatmapset.get("tags") or [])
-    plays = float(beatmap.get("plays") or 0)
-    passes = float(beatmap.get("passes") or 0)
-    pass_rate = passes / max(1.0, plays) * 100
-    mods_svg = (
-        mod_strip(
-            mods,
-            {},
-            x=574 - min(len(mods), 5) * (28 * 45 / 32),
-            y=101,
-            icon_size=28,
-            max_width=210,
-            preserve_artwork_ratio=True,
-        )
-        if mods
-        else ""
-    )
-    return f"""
-<defs><clipPath id="map-cover-clip"><rect x="42" y="86" width="548" height="205" rx="12"/></clipPath><clipPath id="map-avatar-clip"><circle cx="76" cy="401" r="22"/></clipPath></defs>
-{_map_panel(26, 70, 580, 385)}
-{image(cover, 42, 86, 548, 205, clip="map-cover-clip")}<rect x="42" y="86" width="548" height="205" rx="12" fill="#020711" opacity=".34"/>
-<rect x="57" y="101" width="116" height="25" rx="6" fill="#06101bdd" stroke="#45dca888"/>{text(115, 118, "● " + status, 10, fill="#45dca8", anchor="middle", weight=700)}
-{mods_svg}{fitted_text(58, 252, title, 32, 500, weight=700)}{fitted_text(58, 278, artist, 14, 315, fill="#e2e8f0", weight=700)}
-{fitted_text(574, 278, ("来源: " + str(beatmapset.get("source"))) if beatmapset.get("source") else "原创曲目", 14, 260, fill="#e2e8f0", anchor="end", weight=700)}
-<line x1="42" y1="323" x2="590" y2="323" stroke="#ffffff18"/><g data-role="map-tags">{text(42, 342, "标签", 9, fill=CYAN, weight=700)}{text(72, 342, truncate_text(tags or "无标签", 500, 9), 9, fill="#9cabb8")}</g>
-<rect x="42" y="365" width="548" height="72" rx="10" fill="#ffffff08" stroke="#ffffff12"/>
-<circle cx="76" cy="401" r="25" fill="#0d1e2a" stroke="{CYAN}" stroke-width="2"/>{image(beatmapset.get("avatar"), 54, 379, 44, 44, clip="map-avatar-clip")}
-{text(108, 391, "谱面作者", 9, fill="#8292a3")}{fitted_text(108, 413, beatmapset.get("creator") or "—", 16, 220, weight=700)}
-{text(438, 390, "游玩次数", 8, fill="#8292a3", anchor="end")}{text(438, 411, number(plays), 14, anchor="end", weight=700)}
-{text(508, 390, "通过率", 8, fill="#8292a3", anchor="end")}{text(508, 411, number(pass_rate, 1) + "%", 14, anchor="end", weight=700)}
-{text(572, 390, "收藏", 8, fill="#8292a3", anchor="end")}{text(572, 411, "♥ " + number(beatmapset.get("favourites")), 14, fill=PINK, anchor="end", weight=700)}
-"""
-
-
-def _pp_component_items(beatmap: dict) -> list[tuple[str, float]]:
-    components = beatmap.get("pp_components") or {}
-    mode = int(beatmap.get("mode_int") or 0)
+def _pp_component_items(mode: int, components: dict) -> list[tuple[str, float]]:
     if mode == 0:
-        return [
+        items = [
             ("瞄准", components.get("aim", 0)),
             ("速度", components.get("speed", 0)),
             ("判定", components.get("accuracy", 0)),
         ]
+        for key, label in (("reading", "读图"), ("flashlight", "手电")):
+            if components.get(key, 0) > 0:
+                items.append((label, components[key]))
+        return items
     if mode == 1:
         return [("难度", components.get("difficulty", 0)), ("判定", components.get("accuracy", 0))]
     if mode == 2:
-        return [("接果", components.get("catch", beatmap.get("ss_pp", 0)))]
-    return [("难度", components.get("difficulty", beatmap.get("ss_pp", 0)))]
+        return [("接果", components.get("catch", 0))]
+    return [("难度", components.get("difficulty", 0))]
 
 
-def _map_hero(payload: dict) -> str:
-    beatmap = payload["map"]
-    mode = int(beatmap.get("mode_int") or 0)
-    mode_names = ("主模式 (osu!)", "太鼓模式 (taiko)", "接水果模式 (catch)", "下落模式 (mania)")
-    stars = float(beatmap.get("stars") or 0)
-    original_stars = float(beatmap.get("original_stars") or stars)
-    delta = stars - original_stars
-    has_delta = abs(delta) >= 0.005
-    badge_color = star_color(stars)
-    if stars >= 9:
-        badge_color = "#e11d48"
-    panel_x, panel_width = (646, 332) if has_delta else (646, 0)
-    pp_x = 992 if has_delta else 646
-    pp_width = 400 if has_delta else 746
-    ss_pp_text = number(beatmap.get("ss_pp"), 1)
-    ss_pp_unit_x = pp_x + 22 + text_width(ss_pp_text, 38)
-    delta_panel = ""
-    if has_delta:
-        sign = "+" if delta > 0 else ""
-        delta_panel = f"""<g data-role="star-change-card">{_map_panel(panel_x, 205, panel_width, 115, radius=12)}{text(panel_x + 15, 228, "难度星级评定", 11, fill="#95a3b3")}{text(panel_x + panel_width - 15, 228, f"{sign}{delta / max(original_stars, 0.1) * 100:.1f}% 增幅", 11, fill=CYAN, anchor="end", weight=700)}<rect x="{panel_x + 15}" y="242" width="66" height="23" rx="6" fill="#ff2a8528" stroke="#ff4f9688"/>{text(panel_x + 48, 258, "★ " + sign + number(delta, 2), 11, fill="#ff69aa", anchor="middle", weight=700)}{text(panel_x + 91, 258, "原始星级 " + number(original_stars, 2) + "★", 10, fill="#8997a7")}<line x1="{panel_x + 15}" y1="279" x2="{panel_x + panel_width - 15}" y2="279" stroke="#ffffff12"/>{text(panel_x + 15, 304, "模组加成: " + ", ".join(beatmap.get("mods") or []), 10, fill="#b9c5cf", weight=700)}</g>"""
-    components = _pp_component_items(beatmap)
-    component_text = []
-    for index, (label, value) in enumerate(components):
-        x = pp_x + 16 + index * ((pp_width - 32) / max(1, len(components) - 1)) if len(components) > 1 else pp_x + 16
-        anchor = "start" if index == 0 else "end" if index == len(components) - 1 else "middle"
-        component_text.append(
-            text(x, 304, f"{label}: {number(value, 0)} PP", 10, fill="#dce5ec", anchor=anchor, weight=700)
+def _pp_chart(points: list[dict], left: float, right: float) -> str:
+    if not points:
+        return ""
+    points = sorted(points, key=lambda p: p["accuracy"])
+    values = [float(point["pp"]) for point in points]
+    low, high = min(values), max(values)
+    step = (right - left) / max(1, len(points) - 1)
+    baseline, span, value_size, label_size = _STATS_TOP + 350, 125, 25, 21
+    label_y = baseline + 55
+    markers, line = [], []
+    for index, (point, value) in enumerate(zip(points, values)):
+        x = left + index * step if len(points) > 1 else (left + right) / 2
+        ratio = (value - low) / (high - low) if high > low else 0.5
+        y = baseline - 12 - span * ratio
+        selected = bool(point.get("selected"))
+        color = _ROSE if selected else _VIOLET
+        label = f"{point['accuracy']:g}%"
+        value_label = number(value, 1)
+        line.append(f"{x:.1f},{y:.1f}")
+        label_svg = text(
+            x,
+            y - 27,
+            value_label,
+            _card_fit(value_label, step - 12, value_size, 14, font_kind=_SEMIBOLD),
+            fill=_ROSE if selected else _INK,
+            anchor="middle",
+            font_kind=_SEMIBOLD,
         )
-    quick = []
-    quick_values = [
-        ("速度 (BPM)", number(beatmap.get("bpm"), 1), CYAN),
-        ("谱面时长", str(beatmap.get("duration") or "—"), PINK),
-        ("最大连击", number(beatmap.get("max_combo")) + "x", "#f6b943"),
-        ("物件总数", number(beatmap.get("objects")), "#a78bfa"),
-    ]
-    if mode == 3:
-        total_objects = float(beatmap.get("objects") or 0)
-        holds = float(beatmap.get("sliders") or 0)
-        ln_ratio = holds / total_objects * 100 if total_objects > 0 else 0
-        quick_values.insert(3, ("LN占比", f"{ln_ratio:.1f}%", PINK))
-    quick_gap = 11
-    quick_width = (741 - quick_gap * (len(quick_values) - 1)) / len(quick_values)
-    for index, (label, value, color) in enumerate(quick_values):
-        x = 646 + index * (quick_width + quick_gap)
-        quick.append(
-            f'<g data-role="map-quick-metric"><rect x="{x}" y="378" width="{quick_width}" height="55" rx="8" fill="#ffffff08" stroke="#ffffff12"/><rect x="{x}" y="386" width="3" height="39" rx="1.5" fill="{color}"/>{text(x + 12, 397, label, 9, fill="#8292a3")}{text(x + 12, 421, value, 16, weight=700)}</g>'
+        label_svg += text(
+            x,
+            label_y,
+            label,
+            _card_fit(label, step - 10, label_size, 14),
+            fill=_ROSE if selected else _MUTED,
+            anchor="middle",
         )
+        markers.append(f"""
+<g data-role="scenario-point" data-selected="{str(selected).lower()}">
+  <path d="M{x} {y}V{baseline}" stroke="#ffffff50" stroke-dasharray="3 4"/>
+  <circle cx="{x}" cy="{y}" r="{11 if selected else 6}" fill="{color}" fill-opacity=".14"/>
+  <circle cx="{x}" cy="{y}" r="{6 if selected else 4.5}" fill="{_STAGE}" stroke="{color}" stroke-width="3"/>
+  {label_svg}
+</g>""")
     return f"""
-{_map_panel(624, 70, 790, 385)}<rect x="624" y="70" width="790" height="122" rx="16" fill="#0b1222bb"/>
-{text(646, 101, "当前难度详情  /  " + mode_names[mode], 10, fill=CYAN, weight=700)}{fitted_text(646, 145, beatmap.get("version") or "Difficulty", 36, 620, weight=700)}
-<rect x="1290" y="88" width="98" height="39" rx="12" fill="{badge_color}" stroke="#ffffff66"/>{text(1339, 115, "★ " + number(stars, 2), 20, fill="#101925" if stars < 6.5 else "#fff", anchor="middle", weight=700)}
-{delta_panel}{_map_panel(pp_x, 205, pp_width, 115, radius=12, stroke="#ffffff30")}{text(pp_x + 16, 228, "满分表现值 (SS 100.00%)", 11, fill="#95a3b3")}{text(pp_x + pp_width - 16, 228, "预估表现", 11, anchor="end", weight=700)}{text(pp_x + 16, 270, ss_pp_text, 38, fill="#f6b923", weight=700)}{text(ss_pp_unit_x, 270, "PP", 13, fill="#f6b923", weight=700)}<line x1="{pp_x + 16}" y1="282" x2="{pp_x + pp_width - 16}" y2="282" stroke="#ffffff12"/>{"".join(component_text)}{"".join(quick)}
+<defs>
+  <linearGradient id="pp-area" x2="0" y2="1">
+    <stop stop-color="#bfa7ec" stop-opacity=".36"/><stop offset="1" stop-color="#c4a4e1" stop-opacity=".03"/>
+  </linearGradient>
+  <linearGradient id="pp-trace" gradientUnits="userSpaceOnUse" x1="{left}" x2="{right}">
+    <stop stop-color="{_VIOLET}"/><stop offset="1" stop-color="#ff94cc"/>
+  </linearGradient>
+</defs>
+<path d="M{left} {baseline}H{right}" stroke="{_EDGE}"/>
+<polygon points="{left},{baseline} {" ".join(line)} {right},{baseline}" fill="url(#pp-area)"/>
+<polyline points="{" ".join(line)}" fill="none" stroke="url(#pp-trace)" stroke-width="3.5" stroke-linejoin="round"/>
+{"".join(markers)}
+"""
+
+
+def _performance_panel(payload: dict, *, picker: bool) -> str:
+    beatmap, scenario = payload["map"], payload.get("scenario")
+    points = scenario["points"] if scenario else beatmap.get("pp_matrix")
+    pp = number(scenario["pp"] if scenario else beatmap.get("ss_pp"), 1)
+    size = _card_fit(pp, 540, 98, 58, font_kind=_BOLD)
+    y = 578 if picker else 548
+    right = 884
+    title = "目标 PP" if scenario else "SS 表现值"
+    rules = "stable" if "CL" in (beatmap.get("mods") or []) else "lazer"
+    hint = scenario["label"] if scenario else f"全连击 PP 预估  ·  {rules}"
+    if beatmap.get("lazer_only"):
+        hint += " only" if hint.endswith("lazer") else "  ·  lazer only"
+    hint_size = _card_fit(hint, 600, 25, 17)
+    summary_x = _MARGIN + min(600, _card_width(hint, hint_size)) + 42
+    badge = "" if scenario else rank_seal("X", _MARGIN + 131, y - 24, width=57, height=28)
+    mod_x = _MARGIN + (119 if scenario else 215)
+    summary = ""
+    if scenario:
+        summary = f"SS  {number(beatmap.get('ss_pp'), 1)} pp   ·   目标 ★ {number(scenario.get('stars'), 2)}"
+    values = (scenario or beatmap).get("pp_components")
+    components = _pp_component_items(beatmap.get("mode_int", 0), values) if values else []
+    parts = [text(_MARGIN, _STATS_TOP + 78, "表现分预估", 26)]
+    step = min(164, 626 / max(1, len(components)))
+    colors = (_VIOLET, _ROSE, _AQUA, "#78cbff", _GOLD)
+    total = sum(value for _, value in components)
+    show_distribution = total > 0 and len(components) > 1
+    bar_x = _MARGIN
+    for i, (label, value) in enumerate(components):
+        x = right - (len(components) - i - 1) * step
+        value_label = f"{label}  {number(value)}"
+        label_size = _card_fit(value_label, step - 30, 22, 16, font_kind=_SEMIBOLD)
+        if show_distribution:
+            dot_x = x - _card_width(value_label, label_size, font_kind=_SEMIBOLD) - 12
+            parts.append(f'<circle cx="{dot_x}" cy="{_STATS_TOP + 70}" r="4.5" fill="{colors[i]}"/>')
+            width = (right - _MARGIN) * value / total
+            if width > 0:
+                parts.append(
+                    f'<rect data-role="pp-share" x="{bar_x}" y="{_STATS_TOP + 109}" width="{max(1, width - 3)}" height="6" rx="3" fill="{colors[i]}"/>'
+                )
+            bar_x += width
+        parts.append(_headline(x, _STATS_TOP + 78, value_label, label_size, fill=_BODY, anchor="end"))
+    detail = "".join(parts)
+    return f"""
+<g data-role="performance-scenario">
+  {text(_MARGIN, y, title, 23, fill=_BODY)}{badge}
+  {_mod_labels(beatmap.get("mods") or [], mod_x, y)}
+  {text(_MARGIN, y + 106, pp, size, font_kind=_BOLD)}
+  {text(_MARGIN + 14 + _card_width(pp, size, font_kind=_BOLD), y + 104, "pp", 37)}
+  {_card_fitted(_MARGIN, y + 164, hint, hint_size, 600, fill=_BODY)}
+  {text(summary_x, y + 164, summary, 22, fill=_MUTED) if summary else ""}
+  {detail}
+  {_pp_chart(points or [], _MARGIN + 44, right - 44)}
+</g>"""
+
+
+def _gameplay_panel(payload: dict, *, picker: bool) -> str:
+    return f"""
+{_line(_STATS_TOP)}
+<path d="M936 {_STATS_TOP + 48}V{_CHARTS_TOP - 48}" stroke="{_EDGE}" stroke-width="1.5"/>
+{_performance_panel(payload, picker=picker)}
+{_map_params(payload)}
+"""
+
+
+def _object_panel(beatmap: dict) -> str:
+    counts = [int(beatmap.get(key) or 0) for key in ("circles", "sliders", "spinners")]
+    total = sum(counts)
+    labels = beatmap.get("object_labels") or ("圆圈", "滑条", "转盘")
+    palette = ("#70cfff", "#a4d945", "#ffd85a")
+    if beatmap.get("mode_int") == 3 and not counts[2]:
+        counts.pop()
+    segments, legend = [], []
+    offset = 0.0
+    center_y = _CHARTS_TOP + 249
+    radius = 70
+    circumference = 2 * pi * radius
+    for index, (value, label, color) in enumerate(zip(counts, labels, palette)):
+        ratio = value / max(1, total)
+        length = ratio * circumference
+        if length > 0:
+            segments.append(
+                f'<circle r="{radius}" stroke="{color}" stroke-dasharray="{length:.3f} {circumference:.3f}" stroke-dashoffset="{-offset:.3f}"/>'
+            )
+        offset += length
+        cy = center_y - 108 + (index + 0.5) * 216 / len(counts)
+        percent = "<0.1%" if 0 < ratio < 0.001 else f"{ratio:.1%}"
+        legend.append(
+            f'<rect x="278" y="{cy - 13}" width="7" height="23" rx="2" fill="{color}"/>'
+            + _headline(302, cy + 8, label, 22, fill=_BODY)
+            + _headline(464, cy + 9, number(value), 27, fill=_INK, anchor="end")
+            + text(584, cy + 8, percent, 19, fill=_MUTED, anchor="end")
+        )
+    drain = beatmap.get("drain_duration")
+    amount = number(total)
+    return f"""
+<g data-role="object-composition">
+  {text(_MARGIN, _CHARTS_TOP + 76, "物件构成", 26)}
+  {text(584, _CHARTS_TOP + 76, f"游玩时长   {drain}", 21, anchor="end", fill=_MUTED) if drain else ""}
+  <g transform="translate(152 {center_y}) rotate(-90)" stroke-width="18" fill="none">
+    <circle r="{radius}" stroke="{_EDGE}"/>{"".join(segments)}
+  </g>
+  {_headline(152, center_y + 1, amount, _card_fit(amount, 106, 34, 18, font_kind=_SEMIBOLD), fill=_INK, anchor="middle", weight=700)}
+  {text(152, center_y + 36, "物件", 19, fill=_MUTED, anchor="middle")}
+  {"".join(legend)}
+</g>"""
+
+
+def _rating_summary(beatmap: dict, *, x: int = 1238, top: int = _CHARTS_TOP) -> str:
+    votes = int(beatmap.get("rating_votes") or 0)
+    rating = beatmap.get("rating")
+    ratings = (beatmap.get("rating_distribution") or [])[-10:]
+    rating_max = max(ratings, default=0)
+    bars = []
+    for index, count in enumerate(ratings):
+        if count > 0:
+            height = max(2, 38 * count / rating_max)
+            bars.append(f'<rect x="{index * 11}" y="{38 - height}" width="6" height="{height}" rx="2" fill="{_GOLD}"/>')
+    score = number(rating, 2) if rating is not None and votes else "暂无评分"
+    return f"""
+{text(x, top + 76, "玩家评价", 26)}
+{text(x + 490, top + 76, number(votes) + " 票", 20, anchor="end", fill=_MUTED) if votes else ""}
+{_headline(x, top + 171, score, 54 if votes else 24, fill=_INK if votes else _MUTED)}
+<g data-role="rating-bars" transform="translate({x + 259} {top + 110}) scale(2.2 1.7)">{"".join(bars)}</g>
+"""
+
+
+def _failure_chart(beatmap: dict) -> str:
+    baseline = _CHARTS_TOP + 316
+    failures = beatmap.get("fail_points") or []
+    exits = beatmap.get("exit_points") or []
+    bins = list(zip_longest(failures, exits, fillvalue=0))
+    peak = max(map(sum, bins), default=0)
+    if not peak:
+        return text(910, baseline - 48, "暂无数据", 22, fill=_MUTED, anchor="middle")
+
+    step = 440 / len(bins)
+    histogram = []
+    for index, counts in enumerate(bins):
+        y = baseline - 1
+        for count, color in zip(counts, (_ROSE, _VIOLET)):
+            if count:
+                height = max(2, 106 * count / peak)
+                y -= height
+                histogram.append(
+                    f'<rect x="{690 + step * index:.2f}" y="{y:.2f}" width="{step * 0.8:.2f}" height="{height:.2f}" rx="1" fill="{color}"/>'
+                )
+
+    # Keep the original failure peak, independent of early exits.
+    values, label = (failures, "失败") if any(failures) else (exits, "退出")
+    position = (values.index(max(values)) + 0.5) / len(values)
+    legends = []
+    for x, name, points, color in ((690, "失败", failures, _ROSE), (917, "退出", exits, _VIOLET)):
+        if points:
+            legends.append(f'<circle cx="{x + 6}" cy="{_CHARTS_TOP + 172}" r="5" fill="{color}"/>')
+            legends.append(text(x + 22, _CHARTS_TOP + 179, f"{name}  {number(sum(points))}", 20, fill=color))
+    return f"""
+<g data-role="failure-bars">{"".join(histogram)}</g>
+{"".join(legends)}
+<path d="M690 {baseline}H1130" stroke="{_EDGE}"/>
+{text(690, baseline + 44, "0%", 19, fill=_MUTED)}{text(910, baseline + 44, f"{label}峰值  {position:.0%}", 19, fill=_MUTED, anchor="middle")}
+{text(1130, baseline + 44, "100%", 19, fill=_MUTED, anchor="end")}
 """
 
 
 def _map_rating_and_failures(payload: dict) -> str:
-    beatmapset, beatmap = payload["set"], payload["map"]
-    rating = beatmap.get("rating")
-    votes = int(beatmap.get("rating_votes") or 0)
-    rating_values = [float(value or 0) for value in (beatmap.get("rating_distribution") or [])]
-    rating_values = rating_values[1:] if len(rating_values) > 10 else rating_values
-    rating_max = max(rating_values, default=0)
-    rating_bars = []
-    for index, value in enumerate(rating_values[-10:]):
-        if value <= 0:
-            continue
-        height = max(2, 30 * value / rating_max)
-        rating_bars.append(
-            f'<rect x="{110 + index * 9}" y="{578 - height}" width="6" height="{height}" rx="2" fill="#f6b923"/>'
-        )
-    raw_failures = [float(value or 0) for value in (beatmap.get("fail_points") or [])]
-    failures = _sample_bars(raw_failures)
-    failure_max = max(failures, default=0)
-    has_failure_data = failure_max > 0
-    peak_index = max(range(len(raw_failures)), key=raw_failures.__getitem__) if raw_failures else -1
-    peak_pct = round((peak_index + 0.5) / len(raw_failures) * 100) if raw_failures else 0
-    fail_bars = []
-    for index, value in enumerate(failures):
-        if value <= 0:
-            continue
-        height = max(2, 27 * value / failure_max)
-        color = CYAN if value == failure_max else PINK
-        fail_bars.append(
-            f'<rect x="{250 + index * 10}" y="{576 - height}" width="7" height="{height}" rx="2" fill="{color}"/>'
-        )
-    rating_text = number(rating, 1) if rating is not None else "—"
-    return f"""
-{text(48, 535, "玩家评价", 9, fill="#8292a3")}{text(190, 535, number(votes) + " 次评分" if votes else "暂无评分", 8, fill="#8292a3", anchor="end")}{text(48, 577, rating_text, 27, fill="#f6b923", weight=700)}{text(91, 577, "/10", 8, fill="#8292a3")}{"".join(rating_bars)}
-<line x1="205" y1="520" x2="205" y2="588" stroke="#ffffff18"/>{text(224, 535, "失败位置分布", 9, fill="#8292a3")}{text(478, 535, "峰值 " + str(peak_pct) + "%" if has_failure_data else "暂无数据", 8, fill="#8292a3", anchor="end")}{"".join(fail_bars)}{text(224, 589, "开头", 7, fill="#657587")}{text(352, 589, "50%", 7, fill="#657587", anchor="middle")}{text(478, 589, "结尾", 7, fill="#657587", anchor="end")}
-<line x1="492" y1="520" x2="492" y2="588" stroke="#ffffff18"/>{text(510, 535, "流派", 8, fill="#8292a3")}{fitted_text(510, 552, beatmapset.get("genre") or "其他", 10, 95, weight=700)}{text(620, 535, "语言", 8, fill="#8292a3")}{fitted_text(620, 552, beatmapset.get("language") or "其他", 10, 88, weight=700)}{text(510, 570, "提名", 8, fill="#8292a3")}{fitted_text(510, 587, beatmapset.get("nominations") or "暂无", 10, 198, weight=700)}
-"""
-
-
-def _map_params(payload: dict) -> str:
-    stats = payload["map"].get("stats") or []
-    if not stats:
-        return ""
-    parts = []
-    step = min(58, 230 / max(1, len(stats)))
-    for index, stat in enumerate(stats):
-        y = 611 + index * step
-        before = float(stat.get("before") or 0)
-        after = float(stat.get("after") or 0)
-        changed = abs(after - before) > 0.01
-        maximum = 11.0
-        track_x, track_width = 180, 410
-        key = str(stat.get("key") or "")
-        name = str(stat.get("name") or "")
-        name_x = max(91, 60 + text_width(key, 14) + 8)
-        name_x = min(name_x, track_x - text_width(name, 9) - 8)
-        before_x = track_x + min(before, maximum) / maximum * track_width
-        after_x = track_x + min(after, maximum) / maximum * track_width
-        origin = (
-            f'<circle cx="{before_x}" cy="{y + 25}" r="4" fill="#08131f" stroke="{CYAN}" stroke-width="2"/>'
-            if changed
-            else ""
-        )
-        parts.append(
-            f'<rect x="48" y="{y}" width="685" height="49" rx="8" fill="#ffffff07" stroke="#ffffff10"/>{text(60, y + 23, key, 14, weight=700)}{text(name_x, y + 23, name, 9, fill="#9aa8b7")}<line x1="{track_x}" y1="{y + 25}" x2="{track_x + track_width}" y2="{y + 25}" stroke="#ffffff20" stroke-width="6"/>{origin}<rect x="{after_x - 5}" y="{y + 20}" width="10" height="10" transform="rotate(45 {after_x} {y + 25})" fill="{PINK if changed else CYAN}"/>{text(717, y + 29, (number(before, 1) + " → " if changed else "") + number(after, 1), 15, fill=PINK if changed else "#fff", anchor="end", weight=700)}'
-        )
-    return "".join(parts)
-
-
-def _map_analysis(payload: dict) -> str:
     beatmap = payload["map"]
-    scenario = payload.get("scenario")
-    points = (scenario or {}).get("points") or beatmap.get("pp_matrix") or []
-    points = points[:5]
-    cards = []
-    max_pp = max((float(point.get("pp") or 0) for point in points), default=1)
-    card_width = (597 - max(0, len(points) - 1) * 8) / max(1, len(points))
-    for index, point in enumerate(points):
-        selected = bool(point.get("selected")) or (not scenario and index == 0)
-        x = 795 + index * (card_width + 8)
-        stroke = "#f6b923" if selected else "#ffffff20"
-        fill = "#f6b92312" if selected else "#ffffff07"
-        value_color = "#f6b923" if selected else "#fff"
-        label = (
-            text(x + card_width / 2, 522, "当前目标", 8, fill="#211603", anchor="middle", weight=700)
-            if selected
-            else ""
-        )
-        label_bg = (
-            f'<rect x="{x + card_width / 2 - 28}" y="510" width="56" height="16" rx="4" fill="#f6b923"/>'
-            if selected
-            else ""
-        )
-        bar_width = (card_width - 28) * float(point.get("pp") or 0) / max_pp
-        bar_color = stroke if selected else "#dce5ec"
-        cards.append(
-            f'<g data-role="scenario-point" data-selected="{str(selected).lower()}"><rect x="{x}" y="518" width="{card_width}" height="60" rx="10" fill="{fill}" stroke="{stroke}"/>{label_bg}{label}{text(x + card_width / 2, 540, number(point.get("accuracy"), 1) + "%", 9, fill="#92a0b0", anchor="middle", weight=700)}{text(x + card_width / 2, 562, number(point.get("pp"), 1), 15, fill=value_color, anchor="middle", weight=700)}<rect x="{x + 14}" y="569" width="{card_width - 28}" height="3" rx="1.5" fill="#ffffff18"/><rect x="{x + 14}" y="569" width="{bar_width}" height="3" rx="1.5" fill="{bar_color}"/></g>'
-        )
-    objects = [float(beatmap.get(key) or 0) for key in ("circles", "sliders", "spinners")]
-    total = max(1.0, sum(objects))
-    labels = beatmap.get("object_labels") or ("物件 1", "物件 2", "物件 3")
-    colors = (CYAN, PINK, "#f6a817")
-    cursor = 810.0
-    bars = []
-    legends = []
-    for index, (value, color) in enumerate(zip(objects, colors)):
-        width = 567 * value / total
-        bars.append(f'<rect x="{cursor}" y="650" width="{width}" height="8" fill="{color}"/>')
-        cursor += width
-        legends.append(
-            text(
-                810 + index * 188, 680, f"● {labels[index]} {number(value)} ({value / total * 100:.1f}%)", 8, fill=color
-            )
-        )
-    difficulties = sorted(payload.get("difficulties") or [], key=lambda item: float(item.get("stars") or 0))
-    if len(difficulties) > 5:
-        current_index = next(
-            (index for index, item in enumerate(difficulties) if item.get("current")), len(difficulties) - 1
-        )
-        start = max(0, min(current_index - 2, len(difficulties) - 5))
-        difficulties = difficulties[start : start + 5]
-    pills = []
-    pill_width = (567 - max(0, len(difficulties) - 1) * 8) / max(1, len(difficulties))
-    for index, item in enumerate(difficulties):
-        x = 810 + index * (pill_width + 8)
-        active = bool(item.get("current"))
-        color = star_color(float(item.get("stars") or 0))
-        pill_stroke = CYAN if active else "#ffffff18"
-        pills.append(
-            f'<rect x="{x}" y="786" width="{pill_width}" height="44" rx="8" fill="#ffffff07" stroke="{pill_stroke}"/>{text(x + pill_width / 2, 804, "★ " + number(item.get("stars"), 2), 10, fill=color if float(item.get("stars") or 0) < 6.5 else "#ffd966", anchor="middle", weight=700)}{fitted_text(x + pill_width / 2, 822, item.get("version") or "Difficulty", 8, pill_width - 12, anchor="middle", fill="#aebac5", weight=700)}'
-        )
-    scenario_hint = scenario.get("label") if scenario else "全连击 (FC) 准确率梯度"
-    return f"""<g data-role="performance-scenario">
-{_map_panel(773, 465, 641, 405)}{_section_title(795, 495, "PP 表现值情景模拟", hint=truncate_text(scenario_hint, 260, 9), right=1392)}<line x1="795" y1="507" x2="1392" y2="507" stroke="#ffffff16"/>{"".join(cards)}
-<rect x="795" y="620" width="597" height="82" rx="10" fill="#ffffff06" stroke="#ffffff10"/>{text(810, 640, "物件构成占比", 9, fill="#8e9dac")}{text(1377, 640, "节奏密度", 8, fill="#738394", anchor="end")}{"".join(bars)}{"".join(legends)}
-<rect x="795" y="754" width="597" height="92" rx="10" fill="#ffffff05" stroke="#ffffff10"/>{text(810, 776, "同谱面组难度", 9, fill="#8292a3")}{"".join(pills)}
+    plays, passes = beatmap.get("plays") or 0, beatmap.get("passes") or 0
+    heading = "失败与退出分布" if beatmap.get("exit_points") else "失败位置分布"
+    label = "原谱通过" if beatmap.get("converted") else "通过"
+    summary = f"{label}  {number(passes)} / {number(plays)}" if plays else "暂无游玩记录"
+    rate = f"{passes / plays:.1%}" if plays else "—"
+    return f"""
+<g data-role="community">
+  {_rating_summary(beatmap)}
+  {_headline(690, _CHARTS_TOP + 76, heading, 26)}
+  {text(1130, _CHARTS_TOP + 76, "通过率   " + rate, 21, fill=_AQUA, anchor="end")}
+  {_card_fitted(690, _CHARTS_TOP + 130, summary, 22, 440, fill=_MUTED)}
+  {_failure_chart(beatmap)}
 </g>"""
+
+
+def _metadata(beatmapset: dict) -> tuple[str, int]:
+    rows = []
+    fields = (
+        ("流派", beatmapset.get("genre"), 1238, 240, 155),
+        ("语言", beatmapset.get("language"), 1500, 240, 152),
+        ("来源", beatmapset.get("source"), 1238, 300, 414),
+        ("提名", beatmapset.get("nominations"), 1238, 360, 414),
+    )
+    extra = 0
+    for label, value, x, offset, width in fields:
+        y = _CHARTS_TOP + offset + extra
+        rows.append(_headline(x, y, label, 19, fill=_MUTED))
+        size = _card_fit(value or "—", width, 23, 18)
+        lines = _wrap_text(value or "—", width, size, font_kind=_CARD_FONT)
+        rows.extend(text(x + 76, y + i * 36, line, size, fill=_BODY) for i, line in enumerate(lines))
+        extra += max(0, len(lines) - 1) * 36
+    footer, height = _tag_footer(beatmapset, MAP_HEIGHT - _TAG_HEIGHT + extra)
+    return "".join(rows) + footer, height
+
+
+def _tag_footer(beatmapset: dict, footer_y: int) -> tuple[str, int]:
+    tags = beatmapset.get("tags") or []
+    if isinstance(tags, list):
+        tags = " ".join(tags)
+    tag_x = _MARGIN + 166
+    max_width = _RIGHT - tag_x
+    lines = _wrap_text(tags, max_width, 19, separator="     ", font_kind=_CARD_FONT) or ["暂无标签"]
+    # Balance a short final line without increasing the height of the footer.
+    if len(lines) > 1 and _card_width(lines[-1], 19) < max_width / 2:
+        target = sum(_card_width(line, 19) for line in lines) / len(lines)
+        balanced = _wrap_text(tags, min(max_width, target + 84), 19, separator="     ", font_kind=_CARD_FONT)
+        if len(balanced) == len(lines):
+            lines = balanced
+    rows = [_line(footer_y)]
+    alternate = "  ·  ".join(
+        beatmapset[key]
+        for key in ("artist", "title")
+        if beatmapset.get(key) and beatmapset.get(f"{key}_unicode") and beatmapset[key] != beatmapset[f"{key}_unicode"]
+    )
+    community = " · ".join(beatmapset.get("community_tags") or [])
+    sections = [
+        ("罗马字", _wrap_text(alternate, max_width, 21, font_kind=_CARD_FONT), 21, _BODY),
+        ("玩家标签", _wrap_text(community, max_width, 21, separator="   ", font_kind=_CARD_FONT), 21, _VIOLET),
+        ("标签", lines, 19, _MUTED),
+    ]
+    line_y = footer_y
+    for label, values, size, color in sections:
+        if not values:
+            continue
+        line_y += 64 if line_y == footer_y else 60
+        rows.append(text(_MARGIN, line_y, label, 22, fill=_MUTED))
+        for i, line in enumerate(values):
+            if i:
+                line_y += 50
+            rows.append(text(tag_x, line_y, line, size, fill=color))
+    return "".join(rows), line_y + (_TAG_HEIGHT - 64)
+
+
+def _map_details(payload: dict) -> tuple[str, int]:
+    metadata, height = _metadata(payload["set"])
+    body = f"""
+{_line(_CHARTS_TOP)}
+<path d="M636 {_CHARTS_TOP + 56}v{_CHARTS_HEIGHT - 112} M1184 {_CHARTS_TOP + 56}v{_CHARTS_HEIGHT - 112}"
+      stroke="{_EDGE}" stroke-width="1.5" fill="none"/>
+{_object_panel(payload["map"])}
+{_map_rating_and_failures(payload)}
+<g data-role="map-tags">{metadata}</g>"""
+    return body, height
 
 
 def build_map_svg(payload: dict, *, external_background: bool = False) -> tuple[str, int]:
     beatmapset, beatmap = payload["set"], payload["map"]
-    cover_layer = "" if external_background else image(beatmapset.get("cover"), 0, 0, MAP_WIDTH, MAP_HEIGHT)
-    status = STATUS_NAMES.get(str(beatmapset.get("status") or "").lower(), str(beatmapset.get("status") or ""))
-    svg = f"""<svg xmlns="http://www.w3.org/2000/svg" width="{MAP_WIDTH}" height="{MAP_HEIGHT}" viewBox="0 0 {MAP_WIDTH} {MAP_HEIGHT}">{cover_layer}<rect width="{MAP_WIDTH}" height="{MAP_HEIGHT}" fill="#050a12" opacity=".74"/>
-{text(26, 33, "OSU!", 11, fill="#fff", weight=700)}<rect x="83" y="17" width="126" height="25" rx="7" fill="#ffffff0d" stroke="#ffffff26"/>{text(146, 34, ("● " + ("主模式 (osu!)", "太鼓模式 (taiko)", "接水果 (catch)", "下落模式 (mania)")[int(beatmap.get("mode_int") or 0)]), 10, fill=CYAN, anchor="middle", weight=700)}{text(225, 34, "谱面详细资料", 10, fill="#8997a7")}<rect x="617" y="17" width="222" height="25" rx="7" fill="#050a12aa" stroke="#ffffff16"/>{text(728, 34, f"谱面 ID: {beatmap.get('id')}  ·  谱面组: {beatmapset.get('id')}", 10, fill="#91a1b1", anchor="middle")}{text(1390, 34, status + (("  ·  " + str(beatmapset.get("ranked_date"))) if beatmapset.get("ranked_date") else ""), 10, fill="#49d8a3", anchor="end", weight=700)}<line x1="26" y1="52" x2="1414" y2="52" stroke="#ffffff18"/>
-{_map_cover_card(payload)}{_map_hero(payload)}<g data-role="map-stats-panel">{_map_panel(26, 465, 729, 405)}{_section_title(48, 495, "谱面属性 · 模组前后对比" if abs(float(beatmap.get("stars") or 0) - float(beatmap.get("original_stars") or 0)) >= 0.005 else "谱面属性", hint="数值范围 0 → 11.0", right=733)}<line x1="48" y1="507" x2="733" y2="507" stroke="#ffffff16"/>{_map_rating_and_failures(payload)}{_map_params(payload)}</g>{_map_analysis(payload)}
-<line x1="26" y1="887" x2="1414" y2="887" stroke="#ffffff18"/>{text(26, 909, "nonebot-plugin-osubot", 9, fill="#8997a7", weight=700)}{text(1414, 909, "OSU! API V2", 8, fill="#6f8091", anchor="end")}</svg>"""
-    return svg, MAP_HEIGHT
+    difficulties = payload.get("difficulties") or []
+    picker = len(difficulties) > 1
+    body, height = _map_details(payload)
+    svg = f"""<svg xmlns="http://www.w3.org/2000/svg" data-font="torus" data-artwork-align="right" width="{MAP_WIDTH}" height="{height}" viewBox="0 0 {MAP_WIDTH} {height}">
+<rect y="{_STATS_TOP}" width="{MAP_WIDTH}" height="{height - _STATS_TOP}" fill="{_STAGE}"/>
+{_header_art(beatmapset.get("cover"), external_background)}
+{_masthead(beatmapset, beatmap)}
+{_song_details(payload, picker=picker)}
+{_difficulty_list_svg(difficulties, beatmap) if picker else ""}
+{_gameplay_panel(payload, picker=picker)}
+{body}
+</svg>"""
+    return svg, height
 
 
-def _mix_color(first: str, second: str, first_ratio: float) -> str:
-    first_rgb = tuple(int(first[index : index + 2], 16) for index in (1, 3, 5))
-    second_rgb = tuple(int(second[index : index + 2], 16) for index in (1, 3, 5))
-    mixed = tuple(round(left * first_ratio + right * (1 - first_ratio)) for left, right in zip(first_rgb, second_rgb))
-    return f"#{mixed[0]:02x}{mixed[1]:02x}{mixed[2]:02x}"
-
-
-def _wrap_text(value: object, max_width: float, size: int) -> list[str]:
+def _wrap_text(
+    value: object, max_width: float, size: int, *, separator: str = " ", font_kind: str | None = None
+) -> list[str]:
     """Wrap every character of a label without silently dropping trailing tags."""
     words = str(value or "").split()
     lines: list[str] = []
     current = ""
     for word in words:
-        candidate = f"{current} {word}" if current else word
-        if text_width(candidate, size) <= max_width:
+        candidate = f"{current}{separator}{word}" if current else word
+        if text_width(candidate, size, font_kind=font_kind) <= max_width:
             current = candidate
             continue
         if current:
             lines.append(current)
             current = ""
-        while text_width(word, size) > max_width:
-            split_at = len(word)
-            while split_at > 1 and text_width(word[:split_at], size) > max_width:
-                split_at -= 1
+        while text_width(word, size, font_kind=font_kind) > max_width:
+            split_at, high = 1, len(word)
+            while split_at < high:
+                middle = (split_at + high + 1) // 2
+                if text_width(word[:middle], size, font_kind=font_kind) <= max_width:
+                    split_at = middle
+                else:
+                    high = middle - 1
             lines.append(word[:split_at])
             word = word[split_at:]
         current = word
@@ -527,110 +818,276 @@ def _wrap_text(value: object, max_width: float, size: int) -> list[str]:
     return lines
 
 
-def _mode_glyph(mode: int, x: float, y: float, color: str) -> str:
+def _mode_glyph(mode: int, x: float, y: float, color: str, *, size: int = 25) -> str:
     return (
-        f'<text x="{x}" y="{y}" font-family="Extra" font-size="25" font-weight="400" '
+        f'<text x="{x}" y="{y}" font-family="Extra" font-size="{size}" font-weight="400" '
         f'text-anchor="middle" fill="{color}" data-font="extra">{escape_text(MODE_GLYPHS[mode])}</text>'
     )
 
 
-def _spectrum_svg(difficulties: list[dict], minimum: float, maximum: float) -> str:
-    track_x, track_width, track_y = 610.0, 590.0, 237.0
-    distance = maximum - minimum
-    values = [minimum]
-    values.extend(value for value, _ in STAR_STOPS if minimum < value < maximum)
-    if maximum != minimum:
-        values.append(maximum)
-    gradient_stops = []
-    for value in values:
-        offset = 0.5 if distance == 0 else (value - minimum) / distance
-        gradient_stops.append(f'<stop offset="{offset:.4f}" stop-color="{star_color(value)}"/>')
-    nodes = []
-    for index, item in enumerate(difficulties):
-        stars = float(item["stars"])
-        ratio = 0.5 if distance == 0 else (stars - minimum) / distance
-        x = track_x + max(0.0, min(1.0, ratio)) * track_width
-        color = star_color(stars)
-        nodes.append(
-            f'<g data-role="spectrum-node" data-index="{index}"><rect x="{x - 1}" y="{track_y - 8}" width="2" height="16" rx="1" fill="{color}"/><rect x="{x - 6}" y="{track_y - 1}" width="12" height="2" rx="1" fill="{color}"/></g>'
-        )
+def _set_identity(info: dict) -> str:
+    title = info.get("title_unicode") or info["title"]
+    artist = info.get("artist_unicode") or info["artist"]
+    title_text, _ = _header_label(_MARGIN, 242, title, 846, 74, 38, font=_BOLD)
+    status = (info.get("status") or "unknown").upper()
+    x = _MARGIN + _card_width(status, 19, font_kind=_BOLD) + 60
+    bpm = number(info["bpm"], 1).removesuffix(".0")
+    timing = f"{bpm} BPM    ·    {info['duration']}"
+    details = "    ·    ".join(filter(None, (info.get("genre"), info.get("language"))))
+    separator_x = x + _card_width(timing, 27) + 34
+    category = ""
+    if details:
+        category = f'<path d="M{separator_x} 296v24" stroke="{_EDGE}" stroke-width="2"/>'
+        category += _card_fitted(separator_x + 34, 316, details, 23, 944 - separator_x, fill=_BODY)
     return f"""
-<defs><linearGradient id="bmap-spectrum-gradient" x1="0" y1="0" x2="1" y2="0">{"".join(gradient_stops)}</linearGradient></defs>
-<rect x="{track_x}" y="{track_y - 1}" width="{track_width}" height="2" rx="1" fill="url(#bmap-spectrum-gradient)"/>{"".join(nodes)}
+{_card_fitted(_MARGIN, 150, artist, _card_fit(artist, 846, 32, 20), 846, fill=_BODY)}
+<g data-role="set-title">{title_text}</g>
+{_status_badge(status, _MARGIN, 308)}
+{text(x, 317, timing, 27, fill=_BODY)}
+{category}
+{_mapper_credits(info, cy=406)}
+{text(_RIGHT, 449, f"SID {info['id']}", 23, anchor="end", fill=_BODY)}
+{_line(504)}
 """
 
 
-def _difficulty_row(item: dict, index: int, y: float, show_mappers: bool) -> str:
-    color = star_color(float(item["stars"]))
-    pass_rate = float(item.get("passes") or 0) / max(1, float(item.get("plays") or 0)) * 100
-    row_gradient = f"bmap-row-bg-{index}"
-    row_start = _mix_color(color, "#12202a", 0.28)
-    row_end = _mix_color(color, "#15202c", 0.10)
-    owner_parts: list[str] = []
-    if show_mappers:
-        for owner_index, owner in enumerate(item.get("owners", [])[:3]):
-            cx = 856 + owner_index * 21
-            clip_id = f"owner-{index}-{owner_index}"
-            owner_parts.append(
-                f'<defs><clipPath id="{clip_id}"><circle cx="{cx}" cy="{y + 29}" r="15"/></clipPath></defs><circle cx="{cx}" cy="{y + 29}" r="16" fill="#152430" stroke="{color}" stroke-width="2"/>{image(owner.get("avatar"), cx - 15, y + 14, 30, 30, clip=clip_id)}'
-            )
-    version_width = 240 if show_mappers else 300
-    params = []
-    for param_index, (label, value) in enumerate(
-        (("CS", item["cs"]), ("AR", item["ar"]), ("OD", item["od"]), ("HP", item["hp"]))
+def _set_spectrum(ratings: list[float]) -> str:
+    left, right, cy = 980, _RIGHT - 8, 625
+    low, high = min(ratings), max(ratings)
+
+    def ratio(sr):
+        return (sr - low) / (high - low) if high > low else 0.5
+
+    stops = [low, *(v for v, _ in STAR_STOPS if low < v < high), high]
+    gradient = "".join(f'<stop offset="{ratio(v):.4f}" stop-color="{_star_tint(v, STAR_STOPS)}"/>' for v in stops)
+    # Keep the exact star position. Move close markers above/below the scale instead of shifting them sideways.
+    dots, stems = [], []
+    last_x = dict.fromkeys((0, -1, 1, -2, 2), 0.0)
+    for sr in sorted(ratings):
+        x = left + (right - left) * ratio(sr)
+        lane = next((i for i in last_x if x - last_x[i] >= 18), 0)
+        last_x[lane] = x
+        y = cy + lane * 18
+        if lane:
+            stems.append(f'<path d="M{x:.2f} {cy}V{y}" stroke="#fff" stroke-width="2" opacity=".5"/>')
+        dots.append(
+            f'<circle data-role="spectrum-node" cx="{x:.2f}" cy="{y}" r="7" fill="{_star_tint(sr, STAR_STOPS)}" stroke="#ffffff" stroke-width="2.4"/>'
+        )
+    span = f"{low:.2f} – {high:.2f}" if high != low else f"{high:.2f}"
+    return f"""
+<defs><linearGradient id="bmap-spectrum-gradient">{gradient}</linearGradient></defs>
+{_headline(left - 8, 568, "星级分布", 23, fill=_BODY)}
+{_headline(_RIGHT, 568, span, 29, anchor="end")}
+<rect x="{left}" y="{cy - 3}" width="{right - left}" height="6" rx="3" fill="url(#bmap-spectrum-gradient)" stroke="#ffffff" stroke-opacity=".22" stroke-width="1.5"/>
+{"".join(stems)}{"".join(dots)}
+"""
+
+
+def _set_overview(payload: dict) -> str:
+    ratings = [item["stars"] for item in payload["difficulties"]]
+    values = (
+        (_MARGIN, 132, "难度数量", str(len(ratings))),
+        (308, 145, "平均星级", number(sum(ratings) / len(ratings), 2)),
+        (556, 310, "累计通过", number(payload["set"]["passes"])),
+    )
+    parts = []
+    for x, width, label, value in values:
+        if x != _MARGIN:
+            parts.append(f'<path d="M{x - 52} 555v93" stroke="{_EDGE}" stroke-width="2"/>')
+        size = _card_fit(value, width, 55, 32, font_kind=_SEMIBOLD)
+        parts.append(_headline(x, 568, label, 23, fill=_BODY) + _headline(x, 648, value, size))
+    parts.append(f'<path d="M920 555v93" stroke="{_EDGE}" stroke-width="2"/>')
+    return "".join(parts) + _set_spectrum(ratings)
+
+
+def _owner_portraits(owners: list[dict], index: int, y: int) -> str:
+    x = 574
+    parts = []
+    for i, owner in enumerate(owners[:3]):
+        cx = x + 23 + i * 34
+        clip = f"owner-{index}-{i}"
+        parts.append(f'<defs><clipPath id="{clip}"><circle cx="{cx}" cy="{y}" r="23"/></clipPath></defs>')
+        parts.append(f'<circle cx="{cx}" cy="{y}" r="24" fill="#484251" stroke="{_STAGE}" stroke-width="3"/>')
+        if owner.get("avatar"):
+            parts.append(image(owner["avatar"], cx - 23, y - 23, 46, 46, clip=clip))
+        else:
+            parts.append(_headline(cx, y + 8, (owner.get("username") or "?")[0], 21, anchor="middle"))
+    return "".join(parts)
+
+
+# Keep the positions of timing, combo and pass rate stable between rulesets.
+_SET_PARAMETERS = (
+    ("CS", "HP", "OD", "AR"),
+    ("音符", "滚奏", "HP", "OD"),
+    ("CS", "HP", "OD", "AR"),
+    ("键数", "HP", "OD", "LN 占比"),
+)
+
+
+def _set_parameters(item: dict) -> tuple[str, ...]:
+    def stat(key: str) -> str:
+        return number(item[key], 1).removesuffix(".0")
+
+    hp, od = stat("hp"), stat("od")
+    circles, sliders = item.get("circles"), item.get("sliders")
+    if item["mode"] == 1:
+        return number(circles) if circles is not None else "—", number(sliders) if sliders is not None else "—", hp, od
+    if item["mode"] == 3:
+        objects = (circles or 0) + (sliders or 0)
+        ratio = f"{sliders / objects:.1%}" if objects and sliders is not None else "—"
+        return stat("cs") + "K", hp, od, ratio
+    return stat("cs"), hp, od, stat("ar")
+
+
+def _set_row(item: dict, index: int, top: int, show_owners: bool, columns: tuple[int, ...]) -> tuple[str, int]:
+    mode = int(item["mode"])
+    x = 170
+    width = (540 if show_owners else columns[0] - 80) - x
+    name = item.get("version") or "—"
+    size = _card_fit(name, width, 28, 21, font_kind=_SEMIBOLD)
+    lines = _wrap_text(name, width, size, font_kind=_SEMIBOLD)
+    owners = (item.get("owners") or []) if show_owners else []
+    owner_x = 636 + 34 * (min(3, len(owners)) - 1)
+    names = " / ".join(o["username"] for o in owners)
+    owner_size = _card_fit(names, 888 - owner_x, 24, 19)
+    author_lines = _wrap_text(names, 888 - owner_x, owner_size, font_kind=_CARD_FONT)
+    height = max(_SET_ROW_HEIGHT + 30 * (len(lines) - 1), 40 + 30 * len(author_lines))
+    cy = top + height // 2
+    badge_y = cy + 24 + 15 * (len(lines) - 1)
+    version = "".join(
+        _headline(x, cy - 11 + i * 30 - 15 * (len(lines) - 1), line, size) for i, line in enumerate(lines)
+    )
+    credits = _owner_portraits(owners, index, cy)
+    for i, line in enumerate(author_lines):
+        credits += text(owner_x, cy + 8 + i * 30 - 15 * (len(author_lines) - 1), line, owner_size, fill=_BODY)
+    stars = float(item["stars"])
+    plays = item.get("plays") or 0
+    rate = (item.get("passes") or 0) / plays if plays else 0
+    rate_label = f"{rate:.1%}" if plays else "—"
+    combo = number(item["combo"]) + "x" if item.get("combo") else "—"
+    values = (item["length"], combo, *_set_parameters(item))
+    cells = []
+    for i, (column_x, label) in enumerate(zip(columns, values)):
+        role = "difficulty-param" if i >= 2 else "difficulty-value"
+        font_size = _card_fit(label, 84 if i >= 2 else 120, 26, 17)
+        cells.append(text(column_x, cy + 9, label, font_size, anchor="middle", fill=_BODY, role=role))
+    return (
+        f"""
+<g data-role="difficulty-row">
+{text(_MARGIN, cy + 7, f"{index + 1:02d}", 19, fill="#ada6b9")}
+{_mode_glyph(mode, 130, cy + 11, _BODY, size=33)}
+{version}
+{_star_badge(stars, x, badge_y)}
+{text(x + 120, badge_y + 7, f"BID {item['id']}", 20, fill=_MUTED, role="difficulty-bid")}
+{credits}
+{"".join(cells)}
+{_headline(_RIGHT, cy - 1, rate_label, 25, anchor="end", fill=_AQUA)}
+<rect data-role="pass-track" x="1590" y="{cy + 15}" width="138" height="6" rx="3" fill="#ffffff24"/>
+<rect data-role="pass-progress" x="1590" y="{cy + 15}" width="{138 * min(1, max(0, rate)):.2f}" height="6" rx="3" fill="{_AQUA}"/>
+<path d="M{_MARGIN} {top + height}H{_RIGHT}" stroke="#ffffff22" stroke-width="1.5"/>
+</g>
+""",
+        height,
+    )
+
+
+def _set_list(payload: dict) -> tuple[str, int]:
+    rows = payload["difficulties"]
+    show_owners = payload["show_difficulty_owners"]
+    columns = (959, 1102, 1228, 1322, 1416, 1510) if show_owners else (700, 890, 1050, 1190, 1330, 1470)
+    mixed = len({d["mode"] for d in rows}) > 1
+    parts = []
+    top = _SET_COVER_SIZE[1]
+    index = 0
+    for mode, group in groupby(rows, key=lambda item: item["mode"]):
+        y = top + (65 if index else 42)
+        title = _RULESETS[mode][0] if mixed else "难度列表"
+        parts.append(_headline(_MARGIN, y, title, 27))
+        if show_owners:
+            parts.append(_headline(574, y, "难度作者", 21, fill=_MUTED))
+        labels = ("时长", "最大连击", *_SET_PARAMETERS[mode])
+        parts.extend(_headline(x, y, name, 21, anchor="middle", fill=_MUTED) for x, name in zip(columns, labels))
+        parts.append(_headline(_RIGHT, y, "通过率", 21, anchor="end", fill=_MUTED))
+        top = y + 32
+        parts.append(_line(top))
+        for item in group:
+            row, height = _set_row(item, index, top, show_owners, columns)
+            parts.append(row)
+            top += height
+            index += 1
+    return "".join(parts), top
+
+
+def _set_progress(info: dict, top: int) -> tuple[str, int]:
+    """Show the two ranking requirements while a set is waiting for approval."""
+    hype = info["hype"]
+    parts = []
+    for x, label, color, (current, required) in (
+        (_MARGIN, "Hype", _AQUA, (hype["current"], hype["required"])),
+        (960, "提名", _ROSE, info["nomination_progress"]),
     ):
-        x = 1186 + param_index * 44
-        params.append(
-            f'<rect data-role="difficulty-param" x="{x}" y="{y + 18}" width="42" height="22" fill="#ffffff16" stroke="#ffffff30"/>{text(x + 21, y + 33, f"{label} {number(value, 1)}", 8, anchor="middle", weight=700)}'
-        )
-    star_x = 926
-    return f"""
-<defs><linearGradient id="{row_gradient}" x1="0" y1="0" x2="1" y2="0"><stop stop-color="{row_start}"/><stop offset="1" stop-color="{row_end}"/></linearGradient><clipPath id="bmap-row-clip-{index}"><rect x="436" y="{y}" width="947" height="58" rx="13"/></clipPath></defs>
-<rect data-role="difficulty-row" x="436" y="{y}" width="947" height="58" rx="13" fill="url(#{row_gradient})" stroke="#ffffff17"/><rect data-role="difficulty-accent" x="436" y="{y}" width="7" height="58" fill="{color}" clip-path="url(#bmap-row-clip-{index})"/>
-{text(468, y + 35, str(index + 1).zfill(2), 11, fill="#ffffffbb")}{_mode_glyph(int(item["mode"]), 504, y + 39, color)}
-{fitted_text(530, y + 27, item["version"], 17, version_width, weight=700)}{text(530, y + 46, f"谱面 {item['id']} · {item['length']}", 10, fill="#ffffffcc")}{"".join(owner_parts)}
-<rect x="{star_x}" y="{y + 15}" width="76" height="28" rx="14" fill="#050d16b8" stroke="{color}"/>{text(star_x + 38, y + 35, "★ " + number(item["stars"], 2), 13, fill="#ffd966" if float(item["stars"]) >= 6.5 else color, anchor="middle", weight=700)}
-{text(1018, y + 22, "最大连击", 9, fill="#ffffffcc")}{text(1018, y + 42, number(item.get("combo")) + "x", 14, weight=700)}
-{text(1108, y + 20, "通过率", 9, fill="#ffffffcc")}{text(1108, y + 39, number(pass_rate, 1) + "%", 13, weight=700)}<rect data-role="pass-track" x="1108" y="{y + 47}" width="62" height="3" rx="1.5" fill="#ffffff2a"/><rect data-role="pass-progress" x="1108" y="{y + 47}" width="{62 * min(100, pass_rate) / 100:.2f}" height="3" rx="1.5" fill="{color}"/>
-{"".join(params)}
-"""
+        parts.append(_headline(x, top + 65, label, 26))
+        parts.append(_headline(x + 768, top + 65, f"{current} / {required}", 26, anchor="end", fill=color))
+        step = (768 + 12) / required
+        for i in range(required):
+            fill = color if i < current else "#ffffff30"
+            parts.append(
+                f'<rect data-role="ranking-step" x="{x + step * i}" y="{top + 100}" width="{step - 12}" height="10" rx="5" fill="{fill}"/>'
+            )
+    if info.get("nominations"):
+        names = info["nominations"]
+        parts.append(_card_fitted(1050, top + 65, names, _card_fit(names, 536, 22, 17), 536, fill=_MUTED))
+    return "".join(parts), top + 164
 
 
-def build_bmap_svg(payload: dict) -> tuple[str, int]:
-    beatmapset = payload["set"]
-    difficulties = payload["difficulties"][:20]
-    tag_value = beatmapset.get("tags") or ""
-    if isinstance(tag_value, list):
-        tag_value = " ".join(str(item) for item in tag_value)
-    tag_lines = _wrap_text(tag_value, 335, 11)
-    extra_rows = max(0, len(difficulties) - 9)
-    height = max(900 + extra_rows * 65, 790 + len(tag_lines) * 17)
-    minimum, maximum = float(difficulties[0]["stars"]), float(difficulties[-1]["stars"])
-    average = sum(float(item["stars"]) for item in difficulties) / len(difficulties)
-    rows_y = 300
-    rows = "".join(
-        _difficulty_row(item, index, rows_y + index * 65, payload["show_difficulty_owners"])
-        for index, item in enumerate(difficulties)
+def _set_community(info: dict, top: int) -> tuple[str, int]:
+    nominations = info.get("nominations") or "暂无"
+    progress = info.get("nomination_progress")
+    packs = "  ·  ".join(info.get("packs") or [])
+    hype = info.get("hype") or {}
+    if progress and hype.get("required") and "current" in hype and not info.get("rating_votes") and not packs:
+        return _set_progress(info, top)
+
+    parts = [_rating_summary(info, x=_MARGIN, top=top - 14)]
+    if hype.get("required") and not packs:
+        right = ("Hype", f"{number(hype.get('current'))} / {number(hype['required'])}")
+    elif packs:
+        right = ("收录谱包", packs)
+    else:
+        right = ("最后更新", info.get("last_updated") or "—")
+    bottom = top + 208
+    if progress:
+        parts.append(_headline(1178, top + 62, f"{progress[0]} / {progress[1]}", 24, fill=_ROSE, anchor="end"))
+    for x, width, label, value in ((670, 508, "提名", nominations), (1286, 442, *right)):
+        size = _card_fit(value, width, 30, 22, font_kind=_SEMIBOLD)
+        lines = _wrap_text(value, width, size, font_kind=_SEMIBOLD)
+        parts.append(_headline(x, top + 62, label, 26))
+        for i, line in enumerate(lines):
+            y = top + (144 if len(lines) == 1 else 120) + 38 * i
+            parts.append(_headline(x, y, line, size, fill=_BODY))
+            bottom = max(bottom, y + 48)
+    parts.append(
+        f'<path d="M616 {top + 46}V{bottom - 46} M1232 {top + 46}V{bottom - 46}" stroke="{_EDGE}" stroke-width="1.5"/>'
     )
-    overview_y = 500
-    tags_svg = text(41, overview_y + 218, "标签", 10, fill=CYAN, weight=700)
-    tags_svg += "".join(
-        text(41, overview_y + 242 + line_index * 17, line, 11, fill="#ffffffcc")
-        for line_index, line in enumerate(tag_lines)
-    )
-    svg = f"""<svg xmlns="http://www.w3.org/2000/svg" width="{WIDTH}" height="{height}" viewBox="0 0 {WIDTH} {height}">{_background(beatmapset.get("cover"), height, "bmap")}
-{text(25, 29, "OSU! / 谱面组资料", 11, fill=CYAN, weight=700)}{text(1375, 29, f"谱面组 · {beatmapset['id']}", 13, anchor="end", weight=700)}
-{_left_identity(payload, map_card=False, card_height=height - 78)}
-{text(41, overview_y, "谱面组概览", 17, weight=700)}{text(380, overview_y, "上架于 " + beatmapset["ranked_date"], 10, anchor="end")}
-{_metric(41, overview_y + 28, "平均星数", number(average, 2) + "★", width=150)}{_metric(215, overview_y + 28, "基准 BPM", number(beatmapset["bpm"], 1), color=PINK, width=150)}
-{_metric(41, overview_y + 91, "累计游玩", number(beatmapset["plays"]), width=150)}{_metric(215, overview_y + 91, "累计通过", number(beatmapset["passes"]), color=PINK, width=150)}
-{_metric(41, overview_y + 154, "收藏", number(beatmapset["favourites"]), width=150)}{_metric(215, overview_y + 154, "完整时长", beatmapset["duration"], color=PINK, width=150)}
-{tags_svg}
-<defs><clipPath id="bmap-title-card-clip"><rect x="436" y="61" width="947" height="130" rx="22"/></clipPath></defs><rect data-role="title-card" x="436" y="61" width="947" height="130" rx="22" fill="#08141fc9" stroke="#ffffff22"/><rect data-role="title-accent" x="436" y="61" width="8" height="130" fill="{PINK}" clip-path="url(#bmap-title-card-clip)"/>{text(467, 88, "BEATMAPSET / DIFFICULTY COLLECTION", 9, fill=CYAN)}{fitted_text(467, 133, beatmapset["title"], 35, 555, weight=700)}{fitted_text(467, 163, beatmapset["artist"], 15, 555, fill="#ffffffcc")}
-{text(1120, 91, "难度数量", 9, fill="#ffffffcc", anchor="end")}{text(1120, 119, f"{payload.get('difficulty_count', len(payload['difficulties']))} 张", 17, anchor="end", weight=700)}{text(1235, 91, "最高星数", 9, fill="#ffffffcc", anchor="end")}{text(1235, 119, number(maximum, 2) + "★", 17, anchor="end", weight=700)}{text(1360, 91, "累计通过", 9, fill="#ffffffcc", anchor="end")}{text(1360, 119, number(beatmapset["passes"]), 17, anchor="end", weight=700)}
-<rect x="436" y="202" width="947" height="70" fill="#08141fc9"/><line x1="436" y1="202" x2="1383" y2="202" stroke="{CYAN}" opacity=".6"/><line x1="436" y1="272" x2="1383" y2="272" stroke="{PINK}" opacity=".5"/>{text(460, 226, "难度光谱", 13, weight=700)}{text(460, 248, f"{len(difficulties)} 个节点", 9, fill="#ffffffbb")}{_spectrum_svg(difficulties, minimum, maximum)}{text(1360, 241, f"{minimum:.2f}–{maximum:.2f}★", 14, anchor="end", weight=700)}
-{text(468, 290, "#", 9, fill="#ffffff99")}{text(504, 290, "模式", 9, fill="#ffffff99", anchor="middle")}{text(530, 290, "难度 / 谱师", 9, fill="#ffffff99")}{text(964, 290, "星数", 9, fill="#ffffff99", anchor="middle")}{text(1018, 290, "最大连击", 9, fill="#ffffff99")}{text(1108, 290, "通过率", 9, fill="#ffffff99")}{text(1186, 290, "谱面参数", 9, fill="#ffffff99")}
-{rows}</svg>"""
+    return "".join(parts), bottom
+
+
+def build_bmap_svg(payload: dict, *, external_background: bool = False) -> tuple[str, int]:
+    info = payload["set"]
+    rows, bottom = _set_list(payload)
+    community, footer_y = _set_community(info, bottom)
+    footer, height = _tag_footer(info, footer_y)
+    top = _SET_COVER_SIZE[1]
+    svg = f"""<svg xmlns="http://www.w3.org/2000/svg" data-font="torus" data-artwork-align="right" width="{MAP_WIDTH}" height="{height}" viewBox="0 0 {MAP_WIDTH} {height}">
+<rect y="{top}" width="{MAP_WIDTH}" height="{height - top}" fill="{_STAGE}"/>
+{_header_art(info.get("cover"), external_background, _SET_COVER_SIZE)}
+{_masthead(info)}
+{_set_identity(info)}
+{_set_overview(payload)}
+{rows}
+{community}
+{footer}
+</svg>"""
     return svg, height
 
 
@@ -642,11 +1099,19 @@ async def render_map_svg(payload: dict):
         width=MAP_WIDTH,
         height=height,
         quality=92,
-        image_rendering="optimize_speed",
         background_data_uri=cover,
+        background_size=_COVER_SIZE,
     )
 
 
 async def render_bmap_svg(payload: dict):
-    svg, height = build_bmap_svg(payload)
-    return await render_svg_jpeg_async(svg, width=WIDTH, height=height, quality=92)
+    cover = payload["set"].get("cover")
+    svg, height = build_bmap_svg(payload, external_background=bool(cover))
+    return await render_svg_jpeg_async(
+        svg,
+        width=MAP_WIDTH,
+        height=height,
+        quality=92,
+        background_data_uri=cover,
+        background_size=_SET_COVER_SIZE,
+    )

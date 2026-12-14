@@ -156,6 +156,7 @@ def render_svg_jpeg(
     quality: int = 92,
     image_rendering: str = "optimize_quality",
     background_data_uri: str | None = None,
+    background_size: tuple[int, int] | None = None,
 ) -> BytesIO:
     """Rasterize SVG geometry, then composite cached-font text and encode JPEG."""
     root = ElementTree.fromstring(svg)
@@ -199,14 +200,17 @@ def render_svg_jpeg(
     with Image.open(BytesIO(png)) as image:
         geometry = image.convert("RGBA")
     if background_data_uri:
-        with Image.open(
-            BytesIO(
-                _fitted_background_jpeg(
-                    background_data_uri, width, height, root.get("data-artwork-align"), shade_markup
-                )
-            )
-        ) as background:
-            composed = background.convert("RGBA")
+        # Beatmap cards share a fixed-height cover above a variable-height body.
+        bg_width, bg_height = background_size or (width, height)
+        fitted = _fitted_background_jpeg(
+            background_data_uri, bg_width, bg_height, root.get("data-artwork-align"), shade_markup
+        )
+        with Image.open(BytesIO(fitted)) as background:
+            if background.size == (width, height):
+                composed = background.convert("RGBA")
+            else:
+                composed = Image.new("RGBA", (width, height))
+                composed.paste(background, (0, 0))
         composed.alpha_composite(geometry)
         geometry.close()
     else:
@@ -298,6 +302,7 @@ async def render_svg_jpeg_async(
     quality: int = 92,
     image_rendering: str = "optimize_quality",
     background_data_uri: str | None = None,
+    background_size: tuple[int, int] | None = None,
 ) -> BytesIO:
     """Keep native rasterization and JPEG encoding away from the bot event loop."""
     return await asyncio.to_thread(
@@ -308,6 +313,7 @@ async def render_svg_jpeg_async(
         quality=quality,
         image_rendering=image_rendering,
         background_data_uri=background_data_uri,
+        background_size=background_size,
     )
 
 
@@ -326,7 +332,7 @@ def trim_horizontal_bars(image):
 def _fitted_background_jpeg(
     data_uri: str, width: int, height: int, artwork_align: str | None = None, shade_markup: str | None = None
 ) -> bytes:
-    """Cache the full-canvas cover resize outside the SVG rasterizer."""
+    """Cache the cover resize outside the SVG rasterizer."""
     encoded = data_uri.split(",", 1)[1]
     with Image.open(BytesIO(base64.b64decode(encoded))) as source:
         rgb = source.convert("RGB")

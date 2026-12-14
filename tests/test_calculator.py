@@ -16,7 +16,7 @@ def test_mania_matrix_uses_official_generated_statistics():
     assert sum(result.stats_used.values()) == 200
     assert result.stats_used["Good"] == 200
     matrix, components = _performance_payload(FIXTURE, 3, [])
-    assert [point["accuracy"] for point in matrix["pp_matrix"]] == [100, 99, 98, 95, 90]
+    assert [point["accuracy"] for point in matrix["pp_matrix"]] == [100, 99, 98, 96, 95, 90]
     assert matrix["pp_matrix"][-1]["pp"] == result.pp
     assert components["difficulty"] >= 0
 
@@ -43,7 +43,7 @@ def test_mod_settings_have_distinct_cache_entries():
 
 @pytest.mark.parametrize("mode", [0, 1, 2, 3])
 def test_ruleset_conversion_and_components(mode, tmp_path):
-    from nonebot_plugin_osubot.pp import get_osu_calculator
+    from nonebot_plugin_osubot.pp import cal_map_stars, get_osu_calculator
 
     path = tmp_path / "standard.osu"
     path.write_text(FIXTURE.read_text(encoding="utf-8").replace("Mode: 3", "Mode: 0"), encoding="utf-8")
@@ -52,9 +52,17 @@ def test_ruleset_conversion_and_components(mode, tmp_path):
     result = calculator.calculate(str(path), mode, [], 99)
     assert metadata.mode == mode
     assert metadata.n_objects > 0
+    if mode in {0, 2}:
+        assert metadata.radius > 0
+        assert metadata.preempt_ms > 0
+    if mode != 2:
+        assert metadata.great_window_ms > 0
     assert result.is_success
     assert result.stars > 0
     assert result.pp_difficulty >= 0
+    mods = ["4K", "DT"] if mode == 3 else ["HD", "HR"]
+    selected = calculator.calculate(str(path), mode, mods, 100)
+    assert cal_map_stars(path, mode, mods) == pytest.approx(selected.stars)
 
 
 def test_explicit_scenario_uses_osu_tools_settings():
@@ -64,3 +72,20 @@ def test_explicit_scenario_uses_osu_tools_settings():
     assert result.requested.accuracy == 97
     assert result.requested.max_combo == 200
     assert len(result.points) == 7
+    assert result.requested.components["difficulty"] >= 0
+    assert all(not point.components for point in result.points if point != result.requested)
+
+
+def test_standard_map_extracts_reading_only_for_requested_point(tmp_path):
+    from nonebot_plugin_osubot.pp import get_osu_calculator
+    from nonebot_plugin_osubot.performance import calculate_performance_report, PerformanceScenario
+
+    path = tmp_path / "standard.osu"
+    path.write_text(FIXTURE.read_text(encoding="utf-8").replace("Mode: 3", "Mode: 0"), encoding="utf-8")
+    report = calculate_performance_report(path, 0, ["HD", "FL"], PerformanceScenario(accuracy=98))
+    assert report.requested.components["reading"] > 0
+    assert report.requested.components["flashlight"] > 0
+    calculator = get_osu_calculator()
+    other = calculator.calculate(str(path), 0, ["HD", "FL"], 98)
+    assert other.pp == pytest.approx(report.requested.pp)
+    assert other.pp_reading == 0

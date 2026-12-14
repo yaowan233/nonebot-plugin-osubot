@@ -23,6 +23,9 @@ class MapAttributes:
     n_sliders: int
     n_spinners: int
     n_holds: int
+    radius: float | None = None
+    preempt_ms: float | None = None
+    great_window_ms: float | None = None
 
 
 class CachedOsuCalculator(OsuCalculator):
@@ -30,9 +33,10 @@ class CachedOsuCalculator(OsuCalculator):
 
     def __init__(self):
         self._calculation_lock = threading.RLock()
+        self._reading_at: float | None = None
         super().__init__(prepared_cache_size=128, max_workers=1)
 
-    def calculate_many(self, requests):
+    def calculate_many(self, requests, *, reading_at: float | None = None):
         requests = list(requests)
         checked = set()
         for request in requests:
@@ -42,7 +46,12 @@ class CachedOsuCalculator(OsuCalculator):
                 validate_beatmap(path, mode)
                 checked.add((str(path), mode))
         with self._calculation_lock:
-            results = super().calculate_many(requests)
+            # Only the highlighted map result needs the extra standard-mode calculation.
+            self._reading_at = reading_at
+            try:
+                results = super().calculate_many(requests)
+            finally:
+                self._reading_at = None
             for result in results:
                 if not result.is_success:
                     raise ValueError(result.error)
@@ -83,10 +92,11 @@ class CachedOsuCalculator(OsuCalculator):
     def _calculate_prepared(self, **kwargs):
         result = super()._calculate_prepared(**kwargs)
         result.pp_difficulty = 0.0
-        if kwargs["mode"] not in {1, 3}:
+        result.pp_reading = 0.0
+        if kwargs["mode"] not in {1, 3} and not (kwargs["mode"] == 0 and kwargs["acc"] == self._reading_at):
             return result
-        # The public result omits mania/taiko's Difficulty component. Obtain it
-        # from the same official calculator and the already generated statistics.
+        # The public wrapper omits Difficulty and Reading. Reuse the same
+        # ruleset, prepared difficulty and generated hit statistics.
         score = self.ScoreInfo()
         score.Ruleset = kwargs["ruleset"].RulesetInfo
         score.BeatmapInfo = kwargs["working_beatmap"].BeatmapInfo
@@ -99,6 +109,7 @@ class CachedOsuCalculator(OsuCalculator):
                 score.Statistics[getattr(self.HitResult, name)] = count
         attributes = kwargs["ruleset"].CreatePerformanceCalculator().Calculate(score, kwargs["diff_attr"])
         result.pp_difficulty = float(getattr(attributes, "Difficulty", 0.0))
+        result.pp_reading = float(getattr(attributes, "Reading", 0.0))
         return result
 
     def map_attributes(self, path, mode, mods=()):
@@ -107,7 +118,26 @@ class CachedOsuCalculator(OsuCalculator):
             ruleset = self.rulesets[mode]
             beatmap, working, _ = self._load_working_beatmap(str(Path(path).resolve()), ruleset)
             playable = working.GetPlayableBeatmap(ruleset.RulesetInfo, self._parse_mods(list(mods), ruleset))
-            names = [str(obj.GetType().Name) for obj in playable.HitObjects]
+            # Read the modded ruleset's actual geometry and Great window before
+            # clock scaling. Spinners, drum rolls and banana showers have no such window.
+            names = []
+            sample = None
+            for obj in playable.HitObjects:
+                name = str(obj.GetType().Name)
+                names.append(name)
+                if sample is not None:
+                    continue
+                if name == "Slider":
+                    sample = obj.HeadCircle
+                elif name == "HoldNote":
+                    sample = obj.Head
+                elif name in {"HitCircle", "Hit", "Fruit", "JuiceStream", "Note"}:
+                    sample = obj
+            radius = getattr(sample, "Radius", None)
+            if mode == 2 and sample is not None:
+                radius = sample.OBJECT_RADIUS * sample.Scale
+            windows = getattr(sample, "HitWindows", None)
+            great = windows.WindowFor(self.HitResult.Great) if windows is not None and mode != 2 else None
             holds = names.count("HoldNote")
             circles = sum(name in {"HitCircle", "Hit", "Fruit", "Note"} for name in names)
             sliders = sum(name in {"Slider", "DrumRoll", "JuiceStream"} for name in names)
@@ -124,13 +154,19 @@ class CachedOsuCalculator(OsuCalculator):
                 sliders,
                 len(names) - circles - sliders - holds,
                 holds,
+                radius,
+                getattr(sample, "TimePreempt", None),
+                great or None,
             )
 
     def stars(self, path, mode, mods):
         validate_beatmap(path, mode)
         with self._calculation_lock:
             ruleset = self.rulesets[mode]
-            _, working, _ = self._load_working_beatmap(str(Path(path).resolve()), ruleset)
+            _, working, native_mode = self._load_working_beatmap(str(Path(path).resolve()), ruleset)
+            # Match osu-tools' calculate_many path used for the selected difficulty.
+            if mode == 3 and native_mode != 3:
+                mods = self._filter_mods_for_converted_mania(mods)
             return float(
                 ruleset.CreateDifficultyCalculator(working).Calculate(self._parse_mods(mods, ruleset)).StarRating
             )
