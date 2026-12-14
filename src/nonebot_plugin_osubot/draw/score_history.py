@@ -7,11 +7,11 @@ from ..utils import FGM, NGM, normalize_map_mode
 from ..schema import Beatmap, NewScore
 from ..server import ServerFeature
 from ..exceptions import NetworkError
-from ..mods import get_mods_list, get_speed_change_labels
+from ..mods import get_speed_change_labels
 from ..schema.score import NewStatistics, UnifiedScore, get_score_version
 from ..api import get_map_scores, get_server, get_user_info_data, osu_api
 from ..file import ensure_osu_file, get_pfm_img, map_path
-from .score import _player_avatar_data_uri, cal_score_info
+from .score import _player_avatar_data_uri, cal_score_info, filter_map_scores
 from .score_history_svg import render_score_history_svg
 from .static import ColorArr
 from .svg_render import file_data_uri
@@ -25,6 +25,8 @@ def _to_unified_score(score: NewScore) -> UnifiedScore:
     """Compatibility conversion helper retained for external callers and tests."""
     return UnifiedScore(
         score_id=getattr(score, "id", None),
+        has_replay=getattr(score, "has_replay", None),
+        maximum_statistics=getattr(score, "maximum_statistics", None),
         user_id=getattr(score, "user_id", None),
         mods=score.mods,
         ruleset_id=score.ruleset_id,
@@ -86,31 +88,27 @@ async def draw_score_history(
     map_id: int | str,
     source: str = "osu",
     score_range: str | None = None,
+    *,
+    search_condition: list | None = None,
 ) -> BytesIO:
     map_id = int(map_id)
     map_json = await osu_api("map", map_id=map_id)
     native_mode = int(map_json["mode_int"])
     mode = NGM[normalize_map_mode(FGM[mode], native_mode, source)]
-    info_task = asyncio.create_task(get_user_info_data(uid, mode, source))
 
     lookup = await get_map_scores(uid, mode, map_json, source, legacy_only=not is_lazer)
-    scores = lookup.scores
-
-    if mods:
-        if mods == ["NM"]:
-            scores = [score for score in scores if not [mod for mod in score.mods if mod.acronym != "CL"]]
-        else:
-            scores = [scores[index] for index in get_mods_list(scores, mods)]
-    if not scores:
+    if not lookup.scores:
         if lookup.origin == "history":
             raise NetworkError("该谱面没有官网排行榜，且本地历史库尚未收录游玩记录")
         raise NetworkError("未查询到该谱面的游玩记录")
 
-    scores.sort(key=lambda score: score.ended_at, reverse=True)
+    scores = await filter_map_scores(lookup.scores, map_json, mods, search_condition, is_lazer, source)
     total_count = len(scores)
     start, end = 1, total_count
     if score_range:
         start, end = (int(value) for value in score_range.split("-", 1))
+        if not 1 <= start <= end:
+            raise NetworkError("成绩范围应从 1 开始")
         if start > total_count:
             raise NetworkError(f"该谱面只有 {total_count} 条可获取成绩")
         end = min(end, total_count)
@@ -119,12 +117,11 @@ async def draw_score_history(
     beatmap = Beatmap(**map_json)
     osu_path = map_path / str(beatmap.beatmapset_id) / f"{map_id}.osu"
     cover_path = map_path / str(beatmap.beatmapset_id) / "cover.jpg"
-    await asyncio.gather(
-        info_task,
+    info, *_ = await asyncio.gather(
+        get_user_info_data(uid, mode, source),
         get_pfm_img(beatmap.beatmapset.covers.cover, cover_path),
         ensure_osu_file(beatmap.beatmapset_id, map_id, beatmap.checksum),
     )
-    info = await info_task
 
     def build_play(offset: int, score: UnifiedScore) -> dict:
         score = cal_score_info(is_lazer, score, source)

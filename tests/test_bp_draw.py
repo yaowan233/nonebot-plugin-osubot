@@ -324,3 +324,97 @@ async def test_first_place_list_uses_distinct_heading(tmp_path):
     assert payload["range_label"] == "榜一 1–1"
     assert payload["plays"][0]["pp"] == 456.78
     cal_pp.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_extended_search_enriches_only_remaining_sets_and_uses_difficulty_owners(monkeypatch):
+    from nonebot_plugin_osubot import api
+    from nonebot_plugin_osubot.draw import bp
+    from nonebot_plugin_osubot.matcher.utils import parse_bp_filter_text
+    from nonebot_plugin_osubot.schema.score import UnifiedBeatmap
+    from test_bp_filters import make_score
+
+    def play(bid, sid, pp):
+        return make_score(
+            pp=pp,
+            beatmap=UnifiedBeatmap(
+                id=bid,
+                set_id=sid,
+                title="Song",
+                artist="Composer",
+                version="Insane",
+                creator="Host",
+                total_length=240,
+                mode=0,
+            ),
+        )
+
+    scores = [play(1, 99, 100), play(2, 42, 300), play(3, 42, 400)]
+    details = SimpleNamespace(
+        genre_id=3,
+        language_id=3,
+        source="TV",
+        tags="anime",
+        user_id=65,
+        beatmaps=[
+            SimpleNamespace(id=i, max_combo=900, owners=[SimpleNamespace(id=i, username=name)])
+            for i, name in [(2, "Host"), (3, "Guest")]
+        ],
+    )
+    fetch = AsyncMock(return_value=details)
+    monkeypatch.setattr(bp, "get_beatmapsets_info", fetch)
+    monkeypatch.setattr(api.plugin_config, "osu_beatmap_aliases", {42: ["Example"]})
+    filters, rest = parse_bp_filter_text("g=anime language=japanese cb>=0.95 pp>=200 guest=Guest alias=example")
+    assert not rest
+    assert await bp.filter_bp_scores(scores, filters) == [scores[2]]
+    fetch.assert_awaited_once_with(42)
+    filters, _ = parse_bp_filter_text("genre=动漫 l=日语 c=Guest title=Example")
+    assert await bp.filter_bp_scores(scores[1:], filters) == [scores[2]]
+    fetch.assert_awaited_once_with(42)
+
+
+@pytest.mark.asyncio
+async def test_search_uses_mod_adjusted_attributes_and_preserves_original_ranks(tmp_path, monkeypatch):
+    from nonebot_plugin_osubot.draw import bp
+    from nonebot_plugin_osubot.matcher.utils import parse_bp_filter_text
+    from nonebot_plugin_osubot.schema.score import Mod, UnifiedBeatmap
+    from test_bp_filters import make_score
+
+    beatmap = UnifiedBeatmap(
+        id=1,
+        set_id=42,
+        title="Song",
+        artist="Artist",
+        version="Insane",
+        creator="Host",
+        total_length=240,
+        mode=0,
+        bpm=180,
+        stars=5.2,
+        ar=9,
+        od=8,
+        hp=6,
+        cs=4,
+    )
+    rows = [
+        make_score(beatmap=beatmap, ruleset_id=0, pp=200, mods=[]),
+        make_score(beatmap=beatmap, ruleset_id=0, pp=310, mods=[Mod(acronym="DT")]),
+        make_score(beatmap=beatmap, ruleset_id=0, pp=None, mods=[Mod(acronym="DT")]),
+    ]
+    path = tmp_path / "1.osu"
+    path.touch()
+    ensure = AsyncMock(return_value=path)
+    monkeypatch.setattr(bp, "ensure_osu_file", ensure)
+    monkeypatch.setattr(bp, "cal_stars", lambda row, path, source: 6.87)
+    monkeypatch.setattr(bp, "cal_pp", lambda row, path, source: SimpleNamespace(pp=315))
+    query, rest = parse_bp_filter_text("bpm=270 length<3:00 ar>=10 od>=9")
+    assert not rest
+    assert await bp.filter_bp_scores(rows, query) == rows[1:]
+    ensure.assert_not_awaited()
+    query, _ = parse_bp_filter_text("pp>=300 r>=6.5")
+    assert await bp.filter_bp_scores(rows, query) == rows[1:]
+    ensure.assert_awaited_once_with(42, 1, None)
+    assert rows[2].pp == 315
+    assert beatmap.stars == 5.2
+    assert beatmap.bpm == 180
+    assert beatmap.total_length == 240

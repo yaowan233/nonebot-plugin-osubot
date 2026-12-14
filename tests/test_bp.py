@@ -557,3 +557,32 @@ async def test_first_rejects_ppysb_source(app: App):
                 result={"message_id": 1},
             )
             ctx.should_finished()
+
+
+@pytest.mark.asyncio
+async def test_single_filtered_bp_keeps_group_map_context(app: App):
+    import nonebot
+    from nonebot_plugin_osubot.matcher.bp import bp
+    from nonebot_plugin_osubot.matcher.map_context import get_last_map_id
+    from test_bp_filters import make_score
+
+    event = fake_group_message_event_v11(message=Message("/b +HDHR rank>=A"))
+    session = make_mock_session()
+    session.scalar.return_value = make_mock_user()
+    selected = make_score(ruleset_id=0)
+    scores = [make_score(ruleset_id=0, rank="B"), selected]
+    module = "nonebot_plugin_osubot.draw.bp"
+    with (
+        patch_session(UTILS_MODULE, session),
+        patch(f"{module}.get_user_info_data", new=AsyncMock()),
+        patch(f"{module}.get_user_scores", new=AsyncMock(return_value=scores)),
+        patch(f"{module}.draw_pfm", new=AsyncMock(return_value=BytesIO(FAKE_IMG))),
+        patch(f"{module}.draw_selected_score", new=AsyncMock(return_value=(BytesIO(FAKE_IMG), selected))),
+    ):
+        async with app.test_matcher(bp) as ctx:
+            bot = ctx.create_bot(base=Bot, adapter=nonebot.get_adapter(OnebotV11Adapter))
+            ctx.receive_event(bot, event)
+            ctx.should_call_send(event, _img_msg(event), result={"message_id": 1})
+            ctx.should_finished()
+
+    assert get_last_map_id(event) == "123"

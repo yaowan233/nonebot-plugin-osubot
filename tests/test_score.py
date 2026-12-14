@@ -368,3 +368,86 @@ async def test_score_list_uses_last_map(app: App):
                 ctx.should_finished()
 
     assert draw.call_args.args[4] == "1919810"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("command", "expected"),
+    [
+        ("/s 123 acc≥98", [450]),
+        ("/s +HD", [350]),
+        ("/s 123 acc>=98 #1", [350]),
+        ("/ss 123 #1 98a+", [350]),
+        ("/ss 123 98a+ #2-2", [450]),
+        ("/ss mod=HD acc>=98", [350, 450]),
+    ],
+)
+async def test_map_search_filters_before_best_or_range(app: App, tmp_path, command, expected):
+    import nonebot
+    from datetime import datetime, timedelta
+    from nonebot_plugin_osubot.matcher.map_context import remember_map
+    from nonebot_plugin_osubot.matcher.score import score, score_history
+    from nonebot_plugin_osubot.schema.score import Mod, NewStatistics, UnifiedScore
+
+    session = make_mock_session()
+    session.scalar.return_value = make_mock_user()
+    event = fake_group_message_event_v11(message=Message(command))
+    remember_map(event, 123)
+    rows = [
+        UnifiedScore(
+            mods=[Mod(acronym=m) for m in mods],
+            ruleset_id=0,
+            accuracy=acc,
+            pp=pp,
+            rank="S",
+            ended_at=datetime.now() - timedelta(hours=i),
+            total_score=10000 - i,
+            max_combo=1,
+            statistics=NewStatistics(),
+            passed=True,
+        )
+        for i, (acc, pp, mods) in enumerate([(95, 500, []), (99, 350, ["HD", "CL"]), (98, 450, ["HR", "HD"])])
+    ]
+    many = command.startswith("/ss")
+    module = "nonebot_plugin_osubot.draw." + ("score_history" if many else "score")
+    lookup = SimpleNamespace(scores=rows, position=1, origin="official")
+    metadata = {
+        "id": 123,
+        "mode_int": 0,
+        "beatmapset_id": 42,
+        "version": "Hard",
+        "difficulty_rating": 5,
+        "bpm": 180,
+        "checksum": None,
+        "beatmapset": SimpleNamespace(title="Song", artist="Artist", creator="Host", covers=SimpleNamespace(cover="")),
+    }
+    user = SimpleNamespace(id=1, username="test", country_code="CN", statistics=None)
+    with (
+        patch_session(UTILS_MODULE, session),
+        patch(f"{UTILS_MODULE}.get_uid_by_name", new=AsyncMock(return_value=99)) as resolve,
+        patch(f"{module}.get_map_scores", new=AsyncMock(return_value=lookup)) as fetch,
+        patch(f"{module}.osu_api", new=AsyncMock(return_value=metadata)),
+        patch(f"{module}.get_user_info_data", new=AsyncMock(return_value=user)),
+        patch(f"{module}.ensure_osu_file", new=AsyncMock()),
+        patch(f"{module}.Beatmap", return_value=SimpleNamespace(**metadata)),
+        patch(f"{module}._player_avatar_data_uri", new=AsyncMock(return_value="")),
+        patch(f"{module}.map_path", tmp_path),
+        patch("nonebot_plugin_osubot.draw.score.user_cache_path", tmp_path),
+        patch("nonebot_plugin_osubot.draw.score.draw_score_pic", new=AsyncMock(return_value=BytesIO(FAKE_IMG))) as pic,
+        patch("nonebot_plugin_osubot.draw.score_history.get_pfm_img", new=AsyncMock()),
+        patch("nonebot_plugin_osubot.draw.score_history.cal_stars", return_value=5),
+        patch(
+            "nonebot_plugin_osubot.draw.score_history.render_score_history_svg",
+            new=AsyncMock(return_value=BytesIO(FAKE_IMG)),
+        ) as listing,
+    ):
+        async with app.test_matcher(score_history if many else score) as ctx:
+            bot = ctx.create_bot(base=Bot, adapter=nonebot.get_adapter(OnebotV11Adapter))
+            ctx.receive_event(bot, event)
+            ctx.should_call_send(event, _img_msg(event), result={"message_id": 1})
+            ctx.should_finished()
+    resolve.assert_not_awaited()
+    assert not fetch.call_args.kwargs.get("best_only")
+    assert fetch.call_args.args[2]["id"] == 123
+    shown = [row["pp"] for row in listing.call_args.args[0]["plays"]] if many else [pic.call_args.args[0].pp]
+    assert shown == expected

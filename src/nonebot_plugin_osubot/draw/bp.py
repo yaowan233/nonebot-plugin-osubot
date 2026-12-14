@@ -1,5 +1,6 @@
 import asyncio
 import json
+from copy import copy
 import threading
 from datetime import datetime, timedelta
 from io import BytesIO
@@ -12,13 +13,15 @@ from ..exceptions import NetworkError
 from ..file import ensure_osu_file, get_pfm_img, map_path
 from ..mods import get_mods_list, get_speed_change_labels
 from ..pp import cal_pp, cal_stars
+from ..schema import Beatmap
 from ..schema.score import UnifiedScore
+from ..beatmap_stats_moder import with_mods
 from ..server import ServerFeature
 from .bp_svg import COVER_SIZE, render_bp_svg
 from .info import _profile_background
-from .score import _player_avatar_data_uri, _team_icon_data, cal_score_info
+from .score import _player_avatar_data_uri, _team_icon_data, cal_score_info, draw_selected_score
 from .svg_render import thumbnail_data_uri
-from .utils import filter_scores_with_regex, map_dict
+from ..score_filters import filter_scores_with_regex, field_name
 
 
 _STAR_RATING_MODS = frozenset({"DT", "NC", "HT", "HR", "EZ", "DC", "DA"})
@@ -90,7 +93,9 @@ async def draw_bp(
     day: int,
     search_condition: list,
     source: str,
-) -> BytesIO:
+    *,
+    single_if_unique: bool = False,
+) -> BytesIO | tuple[BytesIO, UnifiedScore]:
     info_task = asyncio.create_task(get_user_info_data(uid, mode, source))
     try:
         scores, selected = await select_bp_scores(
@@ -105,6 +110,8 @@ async def draw_bp(
             search_condition,
             source,
         )
+        if single_if_unique and len(selected) == 1:
+            return await draw_selected_score(selected[0], uid, is_lazer, mode, source, info_task)
         info = await info_task
     except BaseException:
         if not info_task.done():
@@ -153,7 +160,7 @@ async def select_bp_scores(
         cutoff = datetime.now() - timedelta(days=day)
         candidates = [score for score in candidates if score.ended_at > cutoff]
     if mods:
-        mods_ls = get_mods_list(candidates, mods)
+        mods_ls = get_mods_list(candidates, mods, exact=True)
         if low_bound > len(mods_ls):
             raise NetworkError(f"未找到开启 {'|'.join(mods)} Mods的成绩")
         candidates = [candidates[i] for i in mods_ls]
@@ -163,43 +170,157 @@ async def select_bp_scores(
             score.mods = [mod for mod in score.mods if mod.acronym != "DT"]
         selected[index] = cal_score_info(is_lazer, score, source)
     if search_condition:
-        selected = await filter_bp_scores(selected, search_condition)
+        selected = await filter_bp_scores(selected, search_condition, source)
         selected = selected[low_bound - 1 : high_bound]
     if not selected:
         raise NetworkError("未查询到游玩记录")
     return scores, selected
 
 
-async def filter_bp_scores(scores: list[UnifiedScore], conditions: list) -> list[UnifiedScore]:
-    """Apply BP filters, loading missing tag metadata only when needed."""
-    tag_conditions = [item for item in conditions if map_dict.get(item[0].lower(), item[0].lower()) == "tags"]
-    other_conditions = [item for item in conditions if item not in tag_conditions]
-    selected = filter_scores_with_regex(scores, other_conditions)
-    if tag_conditions:
-        await _ensure_score_tags(selected)
-        selected = filter_scores_with_regex(selected, tag_conditions)
+_SET_FIELDS = {
+    "tags": "tags",
+    "any": "tags",
+    "language": "language_id",
+    "genre": "genre_id",
+    "source": "source",
+    "guest": "owners",
+    "creator": "owners",
+    "total": "count_circles",
+    "count_circles": "count_circles",
+    "count_sliders": "count_sliders",
+    "count_spinners": "count_spinners",
+}
+
+
+_MOD_FIELDS = {"bpm", "total_length", "ar", "od", "cs", "hp"}
+
+
+def _modded_view(score: UnifiedScore, stars: dict[int, float]) -> UnifiedScore:
+    """Expose effective stats to the filter without changing the original map or score identity."""
+    original = score.beatmap
+    if not original or not score.mods:
+        return score
+    view = copy(score)
+    view.beatmap = copy(original)
+    if id(score) in stars:
+        view.beatmap.stars = stars[id(score)]
+    if not _has_star_rating_mod(score):
+        return view
+    stats = Beatmap.model_construct(
+        bpm=original.bpm or 0,
+        total_length=original.total_length,
+        ar=original.ar or 0,
+        accuracy=original.od or 0,
+        cs=original.cs or 0,
+        drain=original.hp or 0,
+    )
+    nc = any(mod.acronym == "NC" for mod in score.mods)
+    mods = [mod for mod in score.mods if not (nc and mod.acronym == "DT")]
+    with_mods(stats, score, mods)
+    for key in _MOD_FIELDS:
+        if getattr(original, key) is not None:
+            setattr(view.beatmap, key, getattr(stats, {"od": "accuracy", "hp": "drain"}.get(key, key)))
+    return view
+
+
+async def _calculated_fields(scores, fields, source):
+    """Fetch each required .osu only once. Keep API values when calculation is unavailable."""
+    stars = {}
+    pending = {}
+    for score in scores:
+        if score.beatmap and (
+            ("stars" in fields and _has_star_rating_mod(score)) or ("pp" in fields and score.pp is None)
+        ):
+            pending.setdefault(score.beatmap.id, []).append(score)
+    semaphore = asyncio.Semaphore(4)
+
+    async def calculate(rows):
+        beatmap = rows[0].beatmap
+        async with semaphore:
+            try:
+                path = await ensure_osu_file(beatmap.set_id, beatmap.id, beatmap.checksum)
+            except Exception as exc:
+                logger.debug(f"无法读取筛选所需的谱面 {beatmap.id}: {exc}")
+                return
+            for row in rows:
+                if "stars" in fields and _has_star_rating_mod(row):
+                    try:
+                        stars[id(row)] = await asyncio.to_thread(cal_stars, row, str(path), source)
+                    except Exception as exc:
+                        logger.debug(f"无法计算筛选星数 {beatmap.id}: {exc}")
+                if "pp" in fields and row.pp is None:
+                    try:
+                        row.pp = await asyncio.to_thread(_calculated_pp, row, path, source)
+                    except Exception as exc:
+                        logger.debug(f"无法计算筛选 PP {beatmap.id}: {exc}")
+
+    await asyncio.gather(*(calculate(rows) for rows in pending.values()))
+    return stars
+
+
+async def filter_bp_scores(scores: list[UnifiedScore], conditions: list, source: str = "osu") -> list[UnifiedScore]:
+    """Run cheap predicates first, then fetch metadata and calculate only the requested attributes."""
+    fields = {field_name(key, value) for key, _, value in conditions}
+    required = {_SET_FIELDS[key] for key in fields if key in _SET_FIELDS}
+    delayed = fields.intersection(_SET_FIELDS)
+    if any(field_name(k, v) == "max_combo" and ("%" in v or "." in v) for k, _, v in conditions):
+        required.add("max_combo")
+        delayed.add("max_combo")
+    calculated = fields.intersection({"stars"})
+    if "pp" in fields and any(row.pp is None for row in scores):
+        calculated.add("pp")
+
+    def predicates(keys):
+        return [item for item in conditions if field_name(item[0], item[2]) in keys]
+
+    selected = filter_scores_with_regex(scores, predicates(fields - delayed - calculated - _MOD_FIELDS))
+    if required and selected:
+        await _ensure_score_metadata(selected, required)
+        selected = filter_scores_with_regex(selected, predicates(delayed))
+    if selected and (calculated or fields.intersection(_MOD_FIELDS)):
+        stars = await _calculated_fields(selected, calculated, source) if calculated else {}
+        views = [_modded_view(row, stars) for row in selected]
+        matched = {id(row) for row in filter_scores_with_regex(views, predicates(calculated | _MOD_FIELDS))}
+        selected = [row for row, view in zip(selected, views) if id(view) in matched]
     return selected
 
 
 async def _ensure_score_tags(scores: list[UnifiedScore]) -> None:
-    """Fetch missing tags once per set, using the shared beatmapset cache."""
+    await _ensure_score_metadata(scores, {"tags"})
+
+
+async def _ensure_score_metadata(scores: list[UnifiedScore], fields: set[str]) -> None:
+    """Share one cached set request across all scores and difficulties of a song."""
     missing: dict[int, list] = {}
     for score in scores:
         beatmap = score.beatmap
-        if beatmap is None or getattr(beatmap, "tags", None) is not None:
+        if beatmap is None:
             continue
-        tags = getattr(getattr(score, "beatmapset", None), "tags", None)
-        if tags is not None:
-            beatmap.tags = tags
-        else:
+        for field in fields:
+            if getattr(beatmap, field, None) is not None:
+                continue
+            value = getattr(getattr(score, "beatmapset", None), field, None)
+            if value is not None:
+                setattr(beatmap, field, value)
+        if any(getattr(beatmap, field, None) is None for field in fields):
             missing.setdefault(beatmap.set_id, []).append(beatmap)
     semaphore = asyncio.Semaphore(5)
 
     async def fill(set_id: int, beatmaps: list) -> None:
         async with semaphore:
             beatmapset = await get_beatmapsets_info(set_id)
+        maps = {item.id: item for item in getattr(beatmapset, "beatmaps", [])}
         for beatmap in beatmaps:
-            beatmap.tags = beatmapset.tags
+            detail = maps.get(getattr(beatmap, "id", None))
+            for field in ("tags", "genre_id", "language_id", "source", "title_unicode", "artist_unicode"):
+                if getattr(beatmap, field, None) is None and (value := getattr(beatmapset, field, None)) is not None:
+                    setattr(beatmap, field, value)
+            if getattr(beatmap, "host_id", None) is None:
+                beatmap.host_id = getattr(beatmapset, "user_id", None)
+            if detail:
+                for field in ("owners", "max_combo", "count_circles", "count_sliders", "count_spinners"):
+                    if getattr(beatmap, field, None) is None:
+                        setattr(beatmap, field, getattr(detail, field, None))
 
     results = await asyncio.gather(*(fill(sid, maps) for sid, maps in missing.items()), return_exceptions=True)
     for result in results:

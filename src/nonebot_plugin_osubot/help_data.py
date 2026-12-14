@@ -42,13 +42,16 @@ HELP_TOPICS = {
         "/nb [#天数]：最近新增 BP；/bpa：BP 分析；/hs [#天数]：PP/排名历史\n"
         "/fix [玩家]:[模式]：计算 BP 中小掉连成绩理论 FC 后的排名与总 PP；私服支持常规模式 0-3\n"
         "可附加玩家、模式和 Mods，例如 /bp peppy 5:o +HDHR。\n"
-        "BP 列表支持组合筛选：pp、acc、星数、长度、bpm、谱师、标题、难度名、标签、miss、rank、客户端等。\n"
-        '标签筛选：/bl tag=anime（完整标签）；/bl tags~"原神|genshin"（正则搜索）；/bl 标签!=anime（排除）。\n'
-        '示例：/bl pp>=300 acc>=98 星数=5..7；/bl 标题~"Freedom Dive" mods!=HD。\n'
-        "比较符支持 >、>=、<、<=、=、!=；文本用 ~ 搜索、~= 模糊匹配，带空格时加引号。\n"
-        "常用简写：p=pp、a=acc、s=星数、m=miss、c=combo、b=bpm、len=长度、mp=谱师、t=标题、v=难度名。\n"
-        "快速写法：300pp+、98a+、5-7*、7d、24h、fc、nofc、-DT、=HDHR。\n"
-        "+HDHR 表示包含 Mods；mods=HDHR 表示完全一致；mods!=HD 表示排除；+NM 查询无玩法 Mod 成绩。"
+        "BP、最近游玩、最近通过、谱面成绩和榜一都可以先筛选再取序号或范围。\n"
+        "/bs rank=A rank=S pp>=300 查 A 或 S 且至少 300 PP。/rs 98a+ #2-5 取命中的第 2 到 5 条。\n"
+        "/s acc>=98 查该谱面符合条件的最高 PP。/ss acc>=98 列出符合条件的成绩。\n"
+        "文本用 = 查包含、== 查相同、!= 排除、~ 正则、~= 模糊搜索，含空格时加引号。\n"
+        '例如 /bs title="Freedom Dive"、/ps length>3:30、/bs tag=anime、/rs rank>=A。\n'
+        "r 星数、k 评级、m Mods、a 曲师、c 谱师、b 谱面 ID、s 谱面集 ID、d 难度名、v 客户端。\n"
+        "acc 准确率、cb 连击、x 失误、q 彩黄比、sp 转盘数、speed 倍速、kw 关键词。\n"
+        "还可查 host、guest、genre、language、source、alias、replay、total、mf、md、ml。\n"
+        "快速写法有 300pp+、98a+、5-7*、7d、24h、fc、nofc、-DT、=HDHR。\n"
+        "+HD 或 mod==HD 只查 HD，mod=HD 也含 HDHR。mod!=HD 排除 HD，+NM 查无玩法 Mod 的成绩。"
     ),
     "map": (
         "谱面工具\n"

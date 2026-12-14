@@ -27,6 +27,12 @@ UTILS_MODULE = "nonebot_plugin_osubot.matcher.utils"
         ("/rs 5", "recent_list", True, "relist", 0, 5, 1, [1, 2, 3, 4, 5]),
         ("/ps #5", "pass_list", False, "prlist", 0, 5, 1, [1, 2, 3, 4, 5]),
         ("/rs #3-5", "recent_list", True, "relist", 2, 3, 3, [3, 4, 5]),
+        ("/r 300pp+", "recent", True, "relist", 0, 100, 1, [3, 4, 5, 6]),
+        ("/p +HD", "pr", False, "prlist", 0, 100, 1, [2, 4, 6]),
+        ("/rs 300pp+ #2-3", "recent_list", True, "relist", 0, 100, 2, [4, 5]),
+        ("/ps 300pp+ +HD", "pass_list", False, "prlist", 0, 100, 1, [4, 6]),
+        ("/rs +HD +HR", "recent_list", True, "relist", 0, 100, 1, [3]),
+        ("/ps m=HD pp≥300", "pass_list", False, "prlist", 0, 100, 1, [3, 4, 6]),
         ("/rs #2-3 +HD", "recent_list", True, "relist", 0, 100, 2, [4, 6]),
     ],
 )
@@ -47,15 +53,21 @@ async def test_score_list_requests_selected_window(
     matcher = getattr(pr_module, matcher_name)
     session = make_mock_session()
     session.scalar.return_value = make_mock_user()
-    scores = [SimpleNamespace(id=i, mods=[SimpleNamespace(acronym="HD")] if i % 2 == 0 else []) for i in range(1, 7)]
+    scores = [
+        SimpleNamespace(id=i, pp=i * 100, mods=[SimpleNamespace(acronym="HD")] if i % 2 == 0 else [])
+        for i in range(1, 7)
+    ]
+    scores[2].mods = [SimpleNamespace(acronym="HR"), SimpleNamespace(acronym="HD")]
     event = fake_group_message_event_v11(message=Message(command))
 
     with patch_session(UTILS_MODULE, session):
         with (
+            patch(f"{UTILS_MODULE}.get_uid_by_name", new=AsyncMock(return_value=99)) as resolve,
             patch(
                 f"{PR_MODULE}.get_user_scores", new_callable=AsyncMock, return_value=scores[offset : offset + limit]
             ) as get_scores,
             patch(f"{PR_MODULE}.cal_score_info"),
+            patch(f"{PR_MODULE}.draw_score", new=AsyncMock(return_value=(b"LIST", 1, 1))),
             patch(f"{PR_MODULE}.draw_pfm", new=AsyncMock(return_value=b"LIST")) as draw_list,
         ):
             async with app.test_matcher(matcher) as ctx:
@@ -74,6 +86,7 @@ async def test_score_list_requests_selected_window(
                 )
                 ctx.should_finished()
 
+    resolve.assert_not_awaited()
     assert get_scores.call_args.args[5:] == (include_fails, offset, limit)
     assert draw_list.call_args.args[0] == project
     assert draw_list.call_args.kwargs["low_bound"] == first_index

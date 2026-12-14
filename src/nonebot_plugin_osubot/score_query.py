@@ -7,10 +7,10 @@ from typing import Literal
 
 from expiringdict import ExpiringDict
 
-from .api import get_user_scores, osu_api
+from .api import build_unified_beatmap, get_user_scores, osu_api
 from .utils import FGM
 from .schema import NewScore
-from .schema.score import NewStatistics, UnifiedBeatmap, UnifiedScore, get_score_version
+from .schema.score import NewStatistics, UnifiedScore, get_score_version
 from .score_history import ScoreHistoryStore, has_leaderboard, score_history_store
 
 
@@ -25,9 +25,10 @@ class ScoreLookup:
 def map_score_to_unified(score: NewScore, map_json: dict) -> UnifiedScore:
     beatmap = score.beatmap
     beatmapset = score.beatmapset or (beatmap.beatmapset if beatmap else None)
-    beatmapset_json = map_json.get("beatmapset") or {}
     return UnifiedScore(
         score_id=getattr(score, "id", None),
+        has_replay=getattr(score, "has_replay", None),
+        maximum_statistics=getattr(score, "maximum_statistics", None),
         user_id=getattr(score, "user_id", None),
         mods=score.mods,
         ruleset_id=score.ruleset_id,
@@ -41,27 +42,7 @@ def map_score_to_unified(score: NewScore, map_json: dict) -> UnifiedScore:
         passed=score.passed,
         pp=score.pp,
         score_version=get_score_version(score.legacy_score_id),
-        beatmap=UnifiedBeatmap(
-            id=score.beatmap_id,
-            set_id=(beatmapset.id if beatmapset else map_json["beatmapset_id"]),
-            artist=beatmapset.artist if beatmapset else str(beatmapset_json.get("artist") or ""),
-            title=beatmapset.title if beatmapset else str(beatmapset_json.get("title") or ""),
-            version=beatmap.version if beatmap else str(map_json.get("version") or ""),
-            creator=beatmapset.creator if beatmapset else str(beatmapset_json.get("creator") or ""),
-            total_length=int(beatmap.total_length if beatmap else map_json.get("total_length") or 0),
-            mode=beatmap.mode_int if beatmap else int(map_json.get("mode_int") or 0),
-            bpm=float((beatmap.bpm if beatmap else None) or map_json.get("bpm") or 0),
-            cs=float(beatmap.cs if beatmap else map_json.get("cs") or 0),
-            od=float(beatmap.accuracy if beatmap else map_json.get("accuracy") or 0),
-            ar=float(beatmap.ar if beatmap else map_json.get("ar") or 0),
-            hp=float(beatmap.drain if beatmap else map_json.get("drain") or 0),
-            stars=float(beatmap.difficulty_rating if beatmap else map_json.get("difficulty_rating") or 0),
-            checksum=beatmap.checksum if beatmap else map_json.get("checksum"),
-            user_id=beatmap.user_id if beatmap else map_json.get("user_id"),
-            convert=beatmap.convert if beatmap else bool(map_json.get("convert", False)),
-            status=beatmap.status if beatmap else map_json.get("status"),
-            is_scoreable=beatmap.is_scoreable if beatmap else map_json.get("is_scoreable"),
-        ),
+        beatmap=build_unified_beatmap(score, map_json),
         beatmapset=beatmapset,
     )
 

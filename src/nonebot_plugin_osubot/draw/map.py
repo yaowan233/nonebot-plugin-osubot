@@ -19,6 +19,7 @@ from ..performance import (
 )
 from ..schema import Beatmap
 from ..schema.score import Mod
+from ..schema.beatmapsets import GENRE_NAMES, LANGUAGE_NAMES
 from ..utils import GM, normalize_map_mode
 from .map_render import (
     duration_text,
@@ -33,39 +34,6 @@ OBJECT_LABELS = {
     1: ("音符", "滚奏", "转盘"),
     2: ("水果", "果串", "香蕉"),
     3: ("单键", "长键", "其他"),
-}
-GENRE_NAMES = {
-    0: "未分类",
-    1: "未分类",
-    2: "游戏音乐",
-    3: "动漫",
-    4: "摇滚",
-    5: "流行音乐",
-    6: "其他",
-    7: "新奇音乐",
-    9: "嘻哈",
-    10: "电子音乐",
-    11: "金属",
-    12: "古典",
-    13: "民谣",
-    14: "爵士",
-}
-LANGUAGE_NAMES = {
-    0: "其他",
-    1: "其他",
-    2: "英语",
-    3: "日语",
-    4: "中文",
-    5: "纯音乐",
-    6: "韩语",
-    7: "法语",
-    8: "德语",
-    9: "瑞典语",
-    10: "西班牙语",
-    11: "意大利语",
-    12: "俄语",
-    13: "波兰语",
-    14: "其他",
 }
 
 

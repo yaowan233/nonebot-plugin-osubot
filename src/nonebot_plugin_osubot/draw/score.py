@@ -18,7 +18,7 @@ from ..beatmap_stats_moder import with_mods
 from ..pp import cal_pp, get_osu_calculator, without_relax_mods
 from ..schema.score import Mod, UnifiedScore, NewStatistics
 from ..score_query import map_score_to_unified
-from ..api import get_map_scores, get_server, get_user_info_data, get_user_scores, osu_api
+from ..api import build_unified_beatmap, get_map_scores, get_server, get_user_info_data, get_user_scores, osu_api
 from ..file import map_path, ensure_osu_file, user_cache_path, team_cache_path, get_projectimg
 from .utils import (
     calc_songlen,
@@ -78,13 +78,13 @@ async def draw_score(
             limit=max(pool_size, best) if mods or search_condition else best,
         )
         if mods:
-            scores = [scores[i] for i in get_mods_list(scores, mods)]
+            scores = [scores[i] for i in get_mods_list(scores, mods, exact=True)]
         if search_condition:
             from .bp import filter_bp_scores
 
             for score in scores:
                 cal_score_info(is_lazer, score, source)
-            scores = await filter_bp_scores(scores, search_condition)
+            scores = await filter_bp_scores(scores, search_condition, source)
         if not 1 <= best <= len(scores):
             raise NetworkError("未查询到游玩记录")
         image, score = await draw_selected_score(scores[best - 1], uid, is_lazer, mode, source, info_task)
@@ -125,6 +125,23 @@ async def draw_selected_score(
     return image, score
 
 
+async def filter_map_scores(scores, map_json, mods, conditions, is_lazer, source):
+    """Keep the same candidate order for /s #n and /ss before taking a range."""
+    if mods:
+        scores = [scores[i] for i in get_mods_list(scores, mods, exact=True)]
+    if conditions:
+        from .bp import filter_bp_scores
+
+        for score in scores:
+            if score.beatmap is None:
+                score.beatmap = build_unified_beatmap(score, map_json)
+            cal_score_info(is_lazer, score, source)
+        scores = await filter_bp_scores(scores, conditions, source)
+    if not scores:
+        raise NetworkError("该谱面没有符合筛选条件的成绩")
+    return sorted(scores, key=lambda score: score.ended_at, reverse=True)
+
+
 async def get_score_data(
     uid: int,
     is_lazer: bool,
@@ -134,48 +151,34 @@ async def get_score_data(
     source: str = "osu",
     *,
     return_score: bool = False,
+    search_condition: list | None = None,
+    index: int | None = None,
 ) -> BytesIO | tuple[BytesIO, UnifiedScore]:
-    grank = ""
     map_json = await osu_api("map", map_id=mapid)
     native_mode = int(map_json["mode_int"])
     mode = NGM[normalize_map_mode(FGM[mode], native_mode, source)]
-    task = asyncio.create_task(get_user_info_data(uid, mode, source))
-    lookup = await get_map_scores(
-        uid,
-        mode,
-        map_json,
-        source,
-        legacy_only=not is_lazer,
-        best_only=not mods,
-    )
-    score_ls = lookup.scores
-    if not mods:
-        grank = lookup.position or ""
-    if not score_ls:
+    best_only = not mods and not search_condition and index is None
+    lookup = await get_map_scores(uid, mode, map_json, source, legacy_only=not is_lazer, best_only=best_only)
+    if not lookup.scores:
         if lookup.origin == "history":
             raise NetworkError("该谱面没有官网排行榜，且本地历史库尚未收录该成绩")
         raise NetworkError("未查询到游玩记录")
-    if mods:
-        for i in score_ls:
-            if mods == ["NM"] and not i.mods:
-                score = i
-                break
-            if i.mods == [Mod(acronym=j) for j in mods]:
-                score = i
-                break
-        else:
-            score_ls.sort(key=lambda x: x.total_score, reverse=True)
-            for i in score_ls:
-                if set(mods).issubset(mod.acronym for mod in i.mods):
-                    score = i
-                    break
-            else:
-                raise NetworkError(f"未找到开启 {'|'.join(mods)} Mods的成绩")
+    if best_only:
+        grank = lookup.position or ""
+        score = max(lookup.scores, key=lambda row: row.total_score)
     else:
-        score_ls.sort(key=lambda x: x.total_score, reverse=True)
-        score = score_ls[0]
-    await ensure_osu_file(map_json["beatmapset_id"], mapid, map_json.get("checksum"))
-    info = await task
+        grank = ""
+        matches = await filter_map_scores(lookup.scores, map_json, mods, search_condition, is_lazer, source)
+        if index is not None:
+            if not 1 <= index <= len(matches):
+                raise NetworkError(f"该谱面只有 {len(matches)} 条符合条件的成绩")
+            score = matches[index - 1]
+        else:
+            score = max(matches, key=lambda row: (row.pp or 0, row.total_score))
+    info, _ = await asyncio.gather(
+        get_user_info_data(uid, mode, source),
+        ensure_osu_file(map_json["beatmapset_id"], mapid, map_json.get("checksum")),
+    )
     user_path = user_cache_path / str(info.id)
     user_path.mkdir(parents=True, exist_ok=True)
     # 判断是否开启lazer模式

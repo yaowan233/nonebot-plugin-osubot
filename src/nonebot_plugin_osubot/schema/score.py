@@ -5,7 +5,7 @@ from pydantic.fields import Field
 
 from .basemodel import Base
 from .user import UserCompact
-from .beatmap import Beatmap, Beatmapset, BeatmapCompact, BeatmapsetCompact
+from .beatmap import Gds, Beatmap, Beatmapset, BeatmapCompact, BeatmapsetCompact
 
 
 class Statistics(Base):
@@ -46,6 +46,7 @@ class BeatmapUserScore(Base):
 class NewStatistics(Base):
     great: Optional[int] = Field(default=0)
     slider_tail_hit: Optional[int] = Field(default=0)
+    large_tick_miss: Optional[int] = Field(default=0)
     large_tick_hit: Optional[int] = Field(default=0)
     small_tick_hit: Optional[int] = Field(default=0)
     small_tick_miss: Optional[int] = Field(default=0)
@@ -108,6 +109,14 @@ class UnifiedBeatmap(Base):
     version: str
     creator: str
     tags: Optional[str] = None
+    genre_id: Optional[int] = None
+    language_id: Optional[int] = None
+    title_unicode: Optional[str] = None
+    artist_unicode: Optional[str] = None
+    source: Optional[str] = None
+    aliases: list[str] = Field(default_factory=list)
+    owners: Optional[list[Gds]] = None
+    host_id: Optional[int] = None
     total_length: int
     mode: int
     bpm: Optional[float] = None
@@ -128,6 +137,8 @@ class UnifiedBeatmap(Base):
 
 
 class UnifiedScore(Base):
+    has_replay: Optional[bool] = None
+    maximum_statistics: Optional[dict] = None
     mods: list[Mod]
     ruleset_id: int
     rank: str

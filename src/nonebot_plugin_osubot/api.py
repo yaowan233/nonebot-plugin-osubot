@@ -240,6 +240,7 @@ def _normalize_statistics(raw: dict | None) -> NewStatistics:
         perfect=pick("perfect", "count_geki", "ngeki"),
         good=pick("good", "count_katu", "nkatu"),
         large_tick_hit=pick("large_tick_hit"),
+        large_tick_miss=pick("large_tick_miss", "count_large_tick_miss"),
         small_tick_hit=pick("small_tick_hit"),
         small_tick_miss=pick("small_tick_miss", "count_small_tick_miss"),
         slider_tail_hit=pick("slider_tail_hit"),
@@ -256,10 +257,10 @@ def _first_value(*values):
     return next((value for value in values if value is not None), None)
 
 
-def _build_unified_beatmap(score: "NewScore", fallback_beatmap: dict | None = None) -> UnifiedBeatmap:
-    """从 g0v0 score 响应构造统一谱面信息，并用官网谱面数据补全缺失字段。"""
+def build_unified_beatmap(score: "NewScore | UnifiedScore", fallback_beatmap: dict | None = None) -> UnifiedBeatmap:
+    """使用官网谱面数据补全成绩中缺失的谱面字段。"""
     beatmap = score.beatmap
-    beatmapset = score.beatmapset
+    beatmapset = score.beatmapset or getattr(beatmap, "beatmapset", None)
     fallback_beatmap = fallback_beatmap or {}
     fallback_beatmapset = fallback_beatmap.get("beatmapset")
 
@@ -276,19 +277,28 @@ def _build_unified_beatmap(score: "NewScore", fallback_beatmap: dict | None = No
         _read_field(fallback_beatmapset, "id"),
     )
     if set_id is None:
-        raise NetworkError("g0v0 返回的谱面数据缺少 beatmapset_id")
+        raise NetworkError("谱面数据缺少 beatmapset_id")
 
     mode_int = beatmap_value("mode_int")
     if mode_int is None:
         mode_int = {"osu": 0, "taiko": 1, "fruits": 2, "mania": 3}.get(beatmap_value("mode"), 0)
     return UnifiedBeatmap(
-        id=score.beatmap_id,
+        id=getattr(score, "beatmap_id", None) or fallback_beatmap["id"],
         user_id=beatmap_value("user_id"),
         set_id=set_id,
         artist=beatmapset_value("artist") or "",
         title=beatmapset_value("title") or "",
         version=beatmap_value("version") or "",
         creator=beatmapset_value("creator") or "",
+        host_id=beatmapset_value("user_id"),
+        owners=beatmap_value("owners"),
+        tags=beatmapset_value("tags"),
+        title_unicode=beatmapset_value("title_unicode"),
+        artist_unicode=beatmapset_value("artist_unicode"),
+        source=beatmapset_value("source"),
+        genre_id=beatmapset_value("genre_id"),
+        language_id=beatmapset_value("language_id"),
+        aliases=beatmapset_value("aliases") or [],
         total_length=int(beatmap_value("total_length") or 0),
         mode=mode_int,
         bpm=beatmap_value("bpm"),
@@ -313,6 +323,8 @@ def _g0v0_scores_to_unified(scores: list["NewScore"], fallback_beatmap: dict | N
     return [
         UnifiedScore(
             score_id=i.id,
+            has_replay=i.has_replay,
+            maximum_statistics=i.maximum_statistics,
             user_id=i.user_id,
             mods=i.mods,
             ruleset_id=i.ruleset_id,
@@ -326,7 +338,7 @@ def _g0v0_scores_to_unified(scores: list["NewScore"], fallback_beatmap: dict | N
             passed=i.passed,
             pp=i.pp,
             score_version=get_score_version(i.legacy_score_id),
-            beatmap=_build_unified_beatmap(i, fallback_beatmap),
+            beatmap=build_unified_beatmap(i, fallback_beatmap),
             beatmapset=i.beatmapset,
         )
         for i in scores
@@ -419,6 +431,8 @@ async def fetch_score_batch(
     return [
         UnifiedScore(
             score_id=i.id,
+            has_replay=i.has_replay,
+            maximum_statistics=i.maximum_statistics,
             user_id=i.user_id,
             mods=i.mods,
             ruleset_id=i.ruleset_id,
@@ -432,31 +446,7 @@ async def fetch_score_batch(
             passed=i.passed,
             pp=i.pp,
             score_version=get_score_version(i.legacy_score_id),
-            beatmap=UnifiedBeatmap(
-                id=i.beatmap_id,
-                user_id=i.beatmap.user_id,
-                set_id=i.beatmapset.id,
-                artist=i.beatmapset.artist,
-                title=i.beatmapset.title,
-                version=i.beatmap.version,
-                creator=i.beatmapset.creator,
-                total_length=i.beatmap.total_length,
-                mode=i.beatmap.mode_int,
-                bpm=i.beatmap.bpm,
-                cs=i.beatmap.cs,
-                ar=i.beatmap.ar,
-                hp=i.beatmap.drain,
-                od=i.beatmap.accuracy,
-                stars=i.beatmap.difficulty_rating,
-                checksum=i.beatmap.checksum,
-                convert=i.beatmap.convert,
-                status=i.beatmap.status,
-                is_scoreable=i.beatmap.is_scoreable,
-                max_combo=i.beatmap.max_combo,
-                count_circles=i.beatmap.count_circles,
-                count_sliders=i.beatmap.count_sliders,
-                count_spinners=i.beatmap.count_spinners,
-            ),
+            beatmap=build_unified_beatmap(i),
             beatmapset=i.beatmapset,
         )
         for i in scores

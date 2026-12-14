@@ -20,6 +20,9 @@ score_history = osu_command(
 async def _score(event: Event, state: T_State):
     if "error" in state:
         await UniMessage.text(state["error"]).finish(reply_to=True)
+    if state["range"]:
+        await _score_history(event, state)
+        return
     explicit_map_id = state["target"]
     map_id = explicit_map_id or get_last_map_id(event)
     if not map_id:
@@ -32,6 +35,8 @@ async def _score(event: Event, state: T_State):
             state["mods"],
             map_id,
             state["source"],
+            search_condition=state["query"],
+            index=state.get("score_index"),
         )
     except NetworkError as e:
         mods = f" mod:{state['mods']}" if state["mods"] else ""
@@ -59,6 +64,7 @@ async def _score_history(event: Event, state: T_State):
             map_id,
             state["source"],
             state["range"],
+            search_condition=state["query"],
         )
     except NetworkError as e:
         mods = f" mod:{state['mods']}" if state["mods"] else ""

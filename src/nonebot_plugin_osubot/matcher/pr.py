@@ -11,7 +11,7 @@ from ..draw.bp import draw_pfm, filter_bp_scores
 from ..api import get_user_scores
 from ..exceptions import NetworkError
 from ..beatmap_validation import SuspiciousBeatmapError
-from ..draw.score import cal_score_info
+from ..draw.score import cal_score_info, draw_selected_score
 from .map_context import remember_map
 
 recent = osu_command("recent", aliases={"r", "re", "RE", "Re", "rE"})
@@ -20,7 +20,7 @@ recent_list = osu_command("rl", aliases={"rs", "relist", "recentlist"})
 pass_list = osu_command("pl", aliases={"ps", "prlist", "passlist"})
 
 
-async def _draw_recent_list(state: T_State, include_fails: bool, project: str):
+async def _draw_recent_list(state: T_State, include_fails: bool, project: str, event: Event | None = None):
     mode = NGM[state["mode"]]
     filtered = bool(state["mods"] or state["query"])
     maximum = 100 if state["command_name"] in {"r", "p", "rs", "ps"} else 200
@@ -41,15 +41,19 @@ async def _draw_recent_list(state: T_State, include_fails: bool, project: str):
             maximum if filtered else high - low + 1,
         )
         if state["mods"]:
-            scores = [scores[i] for i in get_mods_list(scores, state["mods"])]
+            scores = [scores[i] for i in get_mods_list(scores, state["mods"], exact=True)]
         for score in scores:
             cal_score_info(state["is_lazer"], score, state["source"])
         if state["query"]:
-            scores = await filter_bp_scores(scores, state["query"])
+            scores = await filter_bp_scores(scores, state["query"], state["source"])
         if filtered:
             scores = scores[low - 1 : high]
         if not scores:
             raise NetworkError("未查询到游玩记录")
+        if event is not None and filtered and len(scores) == 1:
+            image, score = await draw_selected_score(scores[0], state["user"], state["is_lazer"], mode, state["source"])
+            remember_map(event, score.beatmap.id, score.beatmap.set_id)
+            return image
         return await draw_pfm(project, state["user"], scores, scores, mode, source=state["source"], low_bound=low)
     except (NetworkError, SuspiciousBeatmapError) as e:
         mods = f" mod:{state['mods']}" if state["mods"] else ""
@@ -78,8 +82,9 @@ async def _recent_score(event: Event, state: T_State, *, include_fails: bool):
     if "error" in state:
         await UniMessage.text(state["error"]).finish(reply_to=True)
     mode = NGM[state["mode"]]
-    if state["range"]:
-        pic = await _draw_recent_list(state, include_fails, "relist" if include_fails else "prlist")
+    implicit_search = state["command_name"] in {"r", "p"} and not state["target"] and (state["query"] or state["mods"])
+    if state["range"] or implicit_search:
+        pic = await _draw_recent_list(state, include_fails, "relist" if include_fails else "prlist", event)
         await UniMessage.image(raw=pic).finish(reply_to=True)
     index = int(state["target"] or 1)
     maximum = 100 if state["command_name"] in {"r", "p"} else 200

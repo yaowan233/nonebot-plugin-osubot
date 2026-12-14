@@ -79,8 +79,8 @@ BpPurposeArg = Annotated[
 BpFiltersArg = Annotated[
     str,
     (
-        "BP 列表筛选表达式，多个条件用空格连接（AND）。例如 `300pp+ 98a+ 5-7* fc -DT`，或 "
-        '`p>=300 a>=98 s=5..7 m=0 mp~kanon t~"Freedom Dive" cl=l`。'
+        "BP 筛选条件用空格分隔，同字段多个等值条件满足其一即可，其他条件需同时满足。例如 `300pp+ 98a+ 5-7* fc -DT`，或 "
+        '`p>=300 acc>=98 r=5..7 x=0 mp~kanon t~"Freedom Dive" cl=l`。'
         '标签支持 tag/tags/标签：tag=anime 匹配完整标签，tag~"anime|game" 搜索，tag!=anime 排除。'
     ),
 ]
@@ -681,7 +681,7 @@ async def _query_bp_scores(
         legacy_only=not is_lazer,
         limit=200 if mods else max(indices),
     )
-    filtered_indices = get_mods_list(scores, mods)
+    filtered_indices = get_mods_list(scores, mods, exact=True)
     if len(filtered_indices) < max(indices):
         raise NetworkError("未查询到指定的 BP 成绩")
 
@@ -1238,11 +1238,12 @@ def build_osu_agent_tools(ctx: AgentToolContext) -> AgentToolBundle:
             if high - low + 1 > 20:
                 return _bp_tool_result("failed", "get_osu_bp_range 每次最多读取 20 条，请使用类似 1-20 的范围。")
             scores = await fetch_bp_list(user, mode, mod_list, source, is_lazer)
-            filtered_indices = get_mods_list(scores, mod_list)
+            filtered_indices = get_mods_list(scores, mod_list, exact=True)
             if search_conditions:
                 matching_scores = await filter_bp_scores(
                     [scores[score_index] for score_index in filtered_indices],
                     search_conditions,
+                    source,
                 )
                 matching_ids = {id(score) for score in matching_scores}
                 filtered_indices = [
@@ -1296,10 +1297,10 @@ def build_osu_agent_tools(ctx: AgentToolContext) -> AgentToolBundle:
         """
         查询并发送 osu 玩家 BP 列表图。
         range_text 是 BP 范围，例如 1-20；不筛选时默认 1-30，筛选时默认搜索 1-200。
-        mods 是必须包含的 Mods，例如 HDHR；filters 使用 /bl 相同的筛选语法，多个条件为 AND。
+        mods 指定完全一致的组合，例如 HDHR。filters 使用 /bl 的语法，同字段多个等值条件取并集。
         常用 filters：300pp+、98a+、5-7*、7d、24h、fc、nofc、-DT、=HDHR。
-        完整字段支持 pp/acc/stars/miss/combo/bpm/length/mapper/title/version/tag/rank/client/date/days/speed/mods 等；
-        可简写为 p/a/s/m/c/b/len/mp/t/v/r/cl/sp/mod，文本有空格时使用引号。
+        可筛选 pp/acc/stars/miss/combo/bpm/length/mapper/title/diff/tag/rank/client/date/days/speed/mods 等。
+        星数用 r，评级用 k，谱师用 c，曲师用 a，失误用 x，Mods 用 m，文本有空格时使用引号。
         send_image=false 时只生成、不把图片发到聊天；仅当 include_image_for_analysis=true 时才向 Agent 返回图片。
         """
         try:
@@ -1307,7 +1308,7 @@ def build_osu_agent_tools(ctx: AgentToolContext) -> AgentToolBundle:
             search_conditions, invalid_filter = parse_bp_filter_text(filters)
             if invalid_filter:
                 return f"无法识别 BP 筛选条件: {invalid_filter}"
-            default_range = "1-200" if search_conditions else "1-30"
+            default_range = "1-200" if search_conditions or mods else "1-30"
             low, high = _normalize_range(range_text, default=default_range)
             user = await _resolve_osu_user(ctx, username, source, target_user_id)
             mode = _resolve_mode(mode, user, source)
@@ -1401,14 +1402,14 @@ def build_osu_agent_tools(ctx: AgentToolContext) -> AgentToolBundle:
         """
         查询并发送 osu 玩家在全球排行榜取得第一名的成绩列表（firsts/榜一）。
         range_text 是榜一记录序号或范围，例如 5 或 1-20；不筛选时默认 1-30，筛选时默认搜索 1-200。
-        mods 是必须包含的 Mods；filters 与 BP 列表使用相同的筛选语法。仅支持 osu! 官网。
+        mods 指定完全一致的组合。filters 与 BP 列表使用相同的筛选语法。仅支持 osu! 官网。
         """
         try:
             source = "osu"
             search_conditions, invalid_filter = parse_bp_filter_text(filters)
             if invalid_filter:
                 return f"无法识别第一名成绩筛选条件: {invalid_filter}"
-            default_range = "1-200" if search_conditions else "1-30"
+            default_range = "1-200" if search_conditions or mods else "1-30"
             low, high = _normalize_firsts_range(range_text, default=default_range)
             user = await _resolve_osu_user(ctx, username, source, target_user_id)
             mode = _resolve_mode(mode, user, source)
@@ -2323,13 +2324,14 @@ def build_osu_agent_tools(ctx: AgentToolContext) -> AgentToolBundle:
             "无筛选默认 1-30；有 filters 且用户没指定范围时省略 range_text，让工具自动搜索 1-200。",
             "- BP/榜一筛选要写入 send_osu_bp_list.filters 或 send_osu_firsts.filters，"
             "不要把筛选文本放进 username，也不要传完整的 `/bl`、`/first` 指令。"
-            "多个条件以空格连接且为 AND：pp/acc/stars/miss/combo/bpm/length/mapper/title/version/rank/client/date/"
-            "days/hours/speed/mods；简写 p/a/s/m/c/b/len/mp/t/v/r/cl/sp/mod。",
+            "不同字段同时满足，同字段多次等值查询取并集。"
+            "可用 pp/acc/stars/miss/combo/bpm/length/mapper/title/diff/rank/client/date/"
+            "days/hours/speed/mods。",
             "- 将自然语言 BP/榜一条件转换为对应工具的 filters：‘300pp以上’=`300pp+`，‘98acc以上’=`98a+`，"
             "‘5到7星’=`5-7*`，‘最近7天’=`7d`，‘最近一天/最近24小时’=`24h`，‘FC/零失误’=`fc`，"
             "‘非FC’=`nofc`，‘不要DT’=`-DT`，‘仅HDHR’=`=HDHR`。",
-            "- Mods 参数语义：mods='HDHR' 表示成绩至少包含 HD 和 HR；精确 Mods 或排除 Mods 应写 filters："
-            "mods=HDHR / =HDHR、mods!=DT / -DT。标题、谱师等文本搜索使用 t~关键词、mp~谱师；含空格时加引号。",
+            "- Mods 参数语义为精确匹配。filters 中 mod=HD 可以含其他 Mods，仅 HDHR 和排除 DT 分别写成 "
+            "mod==HDHR、mod!=DT。标题和谱师可用 t~关键词、mp~谱师，含空格时加引号。",
             "- 按谱面标签查询或分析 BP 时，将条件写入 filters：包含 anime 标签用 tag=anime，"
             '标签文本搜索用 tag~"genshin impact"，排除标签用 tag!=anime；支持 tags、标签别名。',
             "- send_osu_recent_or_pr: 用户想实际查询 recent/re 或 pr/最近通过的单条成绩时使用。"

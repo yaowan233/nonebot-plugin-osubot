@@ -64,7 +64,7 @@ def with_mods(mapinfo: Beatmap, scoreinfo: Optional[UnifiedScore], mods: list[Mo
                 speed_mul = mod.settings["speed_change"]
             mapinfo.bpm *= speed_mul
             mapinfo.total_length /= speed_mul
-        if mod.acronym == "HT":
+        if mod.acronym in {"HT", "DC"}:
             speed_mul = 0.75
             if mod.settings and mod.settings.get("speed_change"):
                 speed_mul = mod.settings["speed_change"]

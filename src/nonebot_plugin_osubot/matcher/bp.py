@@ -21,10 +21,14 @@ first = osu_command("first", aliases={"firsts", "fs", "榜一", "第一名"})
 async def _bp(event: Event, state: T_State):
     if "error" in state:
         await UniMessage.text(state["error"]).finish(reply_to=True)
-    if not state["range"] and not state["target"] and state["query"]:
+    if (
+        not state["range"]
+        and not state["target"]
+        and (state["query"] or (state["command_name"] == "b" and state["mods"]))
+    ):
         state["range"] = "1-200"
     if state["range"]:
-        await _pfm(state)
+        await _pfm(event, state)
         return
     best = state["target"]
     if not best:
@@ -56,11 +60,11 @@ async def _bp(event: Event, state: T_State):
 
 
 @pfm.handle(parameterless=[split_msg()])
-async def _pfm(state: T_State):
+async def _pfm(event: Event, state: T_State):
     if "error" in state:
         await UniMessage.text(state["error"]).finish(reply_to=True)
     if not state["range"]:
-        filtered = state["query"] or (state["command_name"] == "bs" and state["mods"])
+        filtered = state["query"] or state["mods"]
         state["range"] = "1-200" if filtered else "1-30"
     ls = state["range"].split("-")
     low, high = int(ls[0]), int(ls[1])
@@ -78,7 +82,11 @@ async def _pfm(state: T_State):
             state["day"],
             state["query"],
             state["source"],
+            single_if_unique=state["command_name"] in {"b", "bp"} and bool(state["query"] or state["mods"]),
         )
+        if isinstance(data, tuple):
+            data, score = data
+            remember_map(event, score.beatmap.id, score.beatmap.set_id)
     except NetworkError as e:
         mods = f" mod:{state['mods']}" if state["mods"] else ""
         await UniMessage.text(
@@ -132,7 +140,7 @@ async def _first(state: T_State):
         if state["target"]:
             state["range"] = f"{state['target']}-{state['target']}"
         else:
-            state["range"] = "1-200" if state["query"] else "1-30"
+            state["range"] = "1-200" if state["query"] or state["mods"] else "1-30"
     ls = state["range"].split("-")
     low, high = int(ls[0]), int(ls[1])
     if not 0 < low <= high <= 200:

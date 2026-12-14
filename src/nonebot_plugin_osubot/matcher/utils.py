@@ -11,11 +11,14 @@ from ..utils import extract_beatmap_id, extract_beatmapset_id, mods2list
 from ..api import get_server, get_uid_by_name, osu_api
 from ..bindings import find_binding, get_binding_spec
 from ..server import ModeVariant
+from ..score_filters import FILTER_KEYS
 from ..exceptions import NetworkError
 
+_OPERATOR = r"!=|>=|<=|~=|==|=|>|<|~"
+_QUOTED = r""""[^"]*"|'[^']*'"""
 FILTER_PATTERN = (
-    r"title\s*(!=|~=|=|~)\s*(.*?)(?=\s*(?:[:：]\s*|\+|\#|\d+\s*-\s*\d+|\w+\s*(?:!=|>=|<=|~=|=|>|<|~)|$))|"
-    r"(\w+)\s*(!=|>=|<=|~=|=|>|<|~)\s*(\"[^\"]*\"|'[^']*'|[^\s,，]+)"
+    rf"title\s*({_OPERATOR})\s*({_QUOTED}|.*?)(?=\s*(?:[:：+#]|\d+\s*-\s*\d+|\w+\s*(?:{_OPERATOR})|$))|"
+    rf"(\w+)\s*({_OPERATOR})\s*({_QUOTED}|[^\s,，]+)"
 )
 pattern = (
     r"[:：]\s*(\w+)|[\+＋]\s*([\w,，]+)|"
@@ -23,6 +26,7 @@ pattern = (
 )
 
 SCORE_NUMBER_COMMANDS = {"bp", "pfm", "recent", "pr", "rl", "pl", "tbp"}
+SCORE_FILTER_COMMANDS = SCORE_NUMBER_COMMANDS | {"first", "score", "scorelist"}
 
 
 def _resolve_query_platform_user_id(event: Event, msg: UniMsg) -> str:
@@ -38,8 +42,33 @@ def _resolve_query_platform_user_id(event: Event, msg: UniMsg) -> str:
     return sender_id
 
 
+_SYMBOLS = str.maketrans(
+    {
+        "＝": "=",
+        "！": "!",
+        "＞": ">",
+        "＜": "<",
+        "％": "%",
+        "≥": ">=",
+        "≤": "<=",
+        "≠": "!=",
+        "≌": "==",
+        "≈": "=",
+    }
+)
+
+
 def extract_bp_shorthands(arg: str, conditions: list[tuple[str, str, str]]) -> str:
-    """Extract compact, whole-token BP filters and return the remaining arguments."""
+    """Extract whole-token score filters without consuming quoted titles or usernames."""
+    quoted = []
+
+    def protect(match: re.Match) -> str:
+        quoted.append(match[0])
+        return f"\x00{len(quoted) - 1}\x00"
+
+    arg = re.sub(_QUOTED, protect, arg.replace("\x00", "")).translate(_SYMBOLS).replace("<>", "!=")
+    # A spaced field expression such as "m =HD" must not become the standalone "=HD".
+    arg = re.sub(r"(?<!\S)(\w+)\s+(?==\w)", lambda m: m[1] if m[1].lower() in FILTER_KEYS else m[0], arg)
 
     def add(pattern: str, callback) -> None:
         nonlocal arg
@@ -79,8 +108,8 @@ def extract_bp_shorthands(arg: str, conditions: list[tuple[str, str, str]]) -> s
     add(r"(?<!\S)fc(?!\S)", lambda _match: ("fc", "=", "true"))
     add(r"(?<!\S)nofc(?!\S)", lambda _match: ("fc", "=", "false"))
     add(r"(?<!\S)-([a-z0-9]{2,})(?!\S)", lambda match: ("mods", "!=", match[1]))
-    add(r"(?<!\S)=([a-z0-9]{2,})(?!\S)", lambda match: ("mods", "=", match[1]))
-    return arg
+    add(r"(?<!\S)=([a-z0-9]{2,})(?!\S)", lambda match: ("mods", "==", match[1]))
+    return re.sub(r"\x00(\d+)\x00", lambda m: quoted[int(m[1])], arg)
 
 
 def parse_bp_filter_text(arg: str) -> tuple[list[tuple[str, str, str]], str]:
@@ -119,7 +148,7 @@ def split_msg():
             arg.extract_plain_text().strip().replace("＝", "=").replace("：", ":").replace("＆", "&").replace("＃", "#")
         )
         command = state["canonical_command"]
-        if command in {"bp", "pfm", "tbp", "first"}:
+        if command in SCORE_FILTER_COMMANDS:
             arg = extract_bp_shorthands(arg, state["query"])
         set_commands = {"bmap", "osudl", "反键"}
         if command in set_commands:
@@ -139,7 +168,7 @@ def split_msg():
                 state["mode"] = match[0]
                 state["mode_explicit"] = True
             if match[1]:
-                state["mods"] = mods2list(match[1])
+                state["mods"].extend(mods2list(match[1]))
             if match[2]:
                 low, high = (int(value.strip()) for value in match[2].split("-"))
                 state["range"] = f"{min(low, high)}-{max(low, high)}"
@@ -157,7 +186,14 @@ def split_msg():
                 state["query"].append((match[7], match[8], value))
         arg = re.sub(pattern, "", arg)
         uses_score_number = command in SCORE_NUMBER_COMMANDS
-        if not uses_score_number:
+        if command in {"score", "scorelist"} and hash_number is not None:
+            if int(hash_number) <= 0:
+                state["error"] = "成绩序号应为正整数"
+            elif command == "scorelist":
+                state["range"] = f"1-{hash_number}"
+            else:
+                state["score_index"] = int(hash_number)
+        elif not uses_score_number:
             state["day"] = int(hash_number or 0)
         # An explicit index or range leaves digits in the player's name intact.
         if uses_score_number and hash_number is not None:
