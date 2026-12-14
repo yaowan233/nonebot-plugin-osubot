@@ -111,6 +111,15 @@ async def test_replay_adapter_rejects_ambiguous_sources(sources):
         await render_replay_with_core(**sources)
 
 
+def test_replay_summary_includes_approximation_warnings():
+    from nonebot_plugin_osubot.draw.replay import ReplayPreview, replay_summary
+
+    preview = ReplayPreview(Path("preview.png"), {"approximation-warnings": ["缺少帧数据", "使用估算值"]}, {})
+    summary = replay_summary(preview)
+    assert "⚠ 简化回放：缺少帧数据" in summary
+    assert "⚠ 简化回放：使用估算值" in summary
+
+
 def test_replay_summary_separates_calculated_and_recorded_results():
     from nonebot_plugin_osubot.draw.replay import ReplayPreview, replay_summary
 

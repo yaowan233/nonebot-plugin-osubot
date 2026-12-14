@@ -99,12 +99,14 @@ def osu_file_matches_checksum(path: Path, checksum: str | None) -> bool:
 
 
 @auto_retry
-async def download_osu(set_id, map_id, checksum: str | None = None):
+async def download_osu(set_id, map_id, checksum: str | None = None, *, official_only: bool = False):
     url = [
         f"https://osu.ppy.sh/osu/{map_id}",
         f"https://osu.direct/api/osu/{map_id}",
         f"https://catboy.best/osu/{map_id}",
     ]
+    if official_only:
+        url = url[:1]
     logger.info(f"开始下载谱面: <{map_id}>")
     async with osu_download_semaphore:
         if req := await get_first_response(url):
@@ -132,7 +134,7 @@ async def download_osu(set_id, map_id, checksum: str | None = None):
                 temporary.unlink(missing_ok=True)
             return filepath
         else:
-            raise Exception("下载出错，请稍后再试")
+            raise NetworkError("下载出错，请稍后再试")
 
 
 async def ensure_osu_file(set_id, map_id, checksum: str | None = None) -> Path:

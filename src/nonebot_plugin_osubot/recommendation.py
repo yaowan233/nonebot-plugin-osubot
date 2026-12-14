@@ -14,6 +14,8 @@ def personal_request(uid, mode, target, candidate_limit, result_limit, filters=N
         "exclude_recorded_plays": True,
         "include_converts": mode in {"taiko", "fruits"},
     }
+    if mode == "fruits" and body["target"] == "balanced":
+        body["mods"].extend(["EZ", "EZDT"])
     if filters is not None:
         parsed = RecommendationFilters.model_validate(filters)
         body.update(parsed.for_mode(mode))

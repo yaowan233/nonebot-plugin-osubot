@@ -1610,6 +1610,9 @@ async def _poll_recommend_job(client, url, headers, job):
     raise NetworkError("推荐后台准备耗时过长，请稍后重试")
 
 
+_RECOMMEND_MOD_BITS = {"NM": 0, "HD": 8, "HR": 16, "DT": 64, "HT": 256, "HDDT": 72, "HDHR": 24, "EZ": 2, "EZDT": 66}
+
+
 async def get_recommend(uid, mode, target: str | None = "mixed", *, filters=None):
     import hashlib
     from .recommendation import personal_request
@@ -1617,12 +1620,14 @@ async def get_recommend(uid, mode, target: str | None = "mixed", *, filters=None
 
     mode_map = {"0": "osu", "1": "taiko", "2": "fruits", "3": "mania"}
     mode_str = str(mode) if str(mode) in mode_map.values() else mode_map.get(str(mode), "osu")
+    target_str = _recommend_target(target)
+    result_limit = 50 if target_str in {"mixed", "balanced"} else plugin_config.osu_recommend_result_limit
     request = personal_request(
         uid,
         mode_str,
-        _recommend_target(target),
+        target_str,
         plugin_config.osu_recommend_candidate_limit,
-        plugin_config.osu_recommend_result_limit,
+        result_limit,
         filters,
     )
     identity = {
@@ -1633,26 +1638,16 @@ async def get_recommend(uid, mode, target: str | None = "mixed", *, filters=None
     key = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
     return await response_cache.get(
         key,
-        lambda: _get_recommend_uncached(uid, mode, target, filters=filters),
+        lambda: _get_recommend_uncached(request, target_str),
         plugin_config.osu_recommend_cache_ttl,
     )
 
 
-async def _get_recommend_uncached(uid, mode, target: str | None = "mixed", *, filters=None):
-    from .recommendation import personal_request, prediction_display
+async def _get_recommend_uncached(request: dict, target_str: str):
+    from .recommendation import prediction_display
 
-    mode_map = {"0": "osu", "1": "taiko", "2": "fruits", "3": "mania"}
-    mode_str = str(mode) if str(mode) in mode_map.values() else mode_map.get(str(mode), "osu")
-    target_str = _recommend_target(target)
+    mode_str = request["mode"]
     base_url = plugin_config.osu_recommend_api.rstrip("/")
-    request = personal_request(
-        uid,
-        mode_str,
-        target_str,
-        plugin_config.osu_recommend_candidate_limit,
-        plugin_config.osu_recommend_result_limit,
-        filters,
-    )
     res = await _request_recommend(
         f"{base_url}/recommend/personal/jobs",
         params=request,
@@ -1679,10 +1674,7 @@ async def _get_recommend_uncached(uid, mode, target: str | None = "mixed", *, fi
         display_title = f"{artist} - {title} [{version}]" if artist else f"{title} [{version}]"
         return {
             "map_id": map_id,
-            "mod": item.get(
-                "mod_int",
-                {"NM": 0, "HD": 8, "HR": 16, "DT": 64, "HT": 256, "HDDT": 72, "HDHR": 24}.get(item.get("mods"), 0),
-            ),
+            "mod": item.get("mod_int", _RECOMMEND_MOD_BITS.get(item.get("mods"), 0)),
             "mod_str": item.get("mods") or "NM",
             "stars": item.get("stars", 0.0),
             "pred_pp": item.get("pred_pp", 0.0),
@@ -1713,7 +1705,7 @@ async def _get_recommend_uncached(uid, mode, target: str | None = "mixed", *, fi
         for section in groups
     ]
     return RecommendData(
-        player_id=data.get("player_id", uid),
+        player_id=data.get("player_id", request["player_id"]),
         mode=data.get("mode", mode_str),
         target=data.get("target", target_str),
         recommendations=recommendations,
