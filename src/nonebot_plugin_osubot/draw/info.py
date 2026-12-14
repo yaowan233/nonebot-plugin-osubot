@@ -44,7 +44,7 @@ async def _profile_background(info: UnifiedUser, source: str) -> str | None:
             return await asyncio.to_thread(encode, custom)
         except OSError:
             pass
-    cover_url = getattr(getattr(info, "cover", None), "url", None) or info.cover_url
+    cover_url = getattr(getattr(info, "cover", None), "url", None) or getattr(info, "cover_url", None)
     if cover_url:
         digest = hashlib.sha256(cover_url.encode()).hexdigest()[:20]
         cached = directory / f"{source}-cover-{digest}.jpg"

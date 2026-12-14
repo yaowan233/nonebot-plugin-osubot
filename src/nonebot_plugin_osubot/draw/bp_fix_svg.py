@@ -7,15 +7,53 @@ from __future__ import annotations
 
 from io import BytesIO
 
-from .bp_svg import CONTENT_TOP, CYAN, PINK, WIDTH, bp_profile
-from .svg_components import fitted_text, image, mod_strip, number, star_color, text
-from .svg_render import render_svg_jpeg_async
+from .svg_components import fitted_text, image, mod_strip, number, star_color, supporter_badge, text
+from .svg_render import render_svg_jpeg_async, text_width
 
 
+WIDTH = 1400
+CONTENT_TOP = 213
+PINK = "#ff3f8e"
+CYAN = "#20a9b8"
 MODE_NAMES = ("STANDARD", "TAIKO", "CATCH", "MANIA")
 COLUMNS = 5
 CARD_HEIGHT = 222
 ROW_GAP = 24
+
+
+def _profile(payload: dict) -> str:
+    user = payload["user"]
+    stats = user.get("statistics") or {}
+    team = user.get("team") or {}
+    support = min(5, max(0, int(user.get("support_level") or 0)))
+    name = str(user.get("name") or "")
+    badge_width = 17 + support * 8 if support else 0
+    name_size = 34
+    name_available = 205 - badge_width
+    while name_size > 20 and text_width(name, name_size) > name_available:
+        name_size -= 1
+    name_width = min(text_width(name, name_size), name_available)
+    team_uri = team.get("flag_data")
+    team_image = image(team_uri, 182, 116, 31, 22, contain=True) if team_uri else ""
+    meta_x = 220 if team_uri else 182
+    first_line = user.get("country") or "--"
+    if team:
+        first_line += f" · {team.get('short_name') or team.get('name') or ''}"
+    return f"""
+<rect x="0" y="0" width="420" height="185" fill="#edf0ed"/>
+<rect x="0" y="0" width="420" height="4" fill="{PINK}"/>
+<rect x="416" y="24" width="4" height="67" fill="{PINK}"/>
+<rect x="416" y="65" width="4" height="26" fill="{CYAN}"/>
+<defs><clipPath id="bp-avatar"><rect x="48" y="34" width="110" height="110" rx="8"/></clipPath></defs>
+<rect x="58" y="44" width="110" height="110" rx="8" fill="{PINK}"/>
+{image(user.get("avatar_data"), 48, 34, 110, 110, clip="bp-avatar")}
+{text(182, 57, f"OSU! {payload.get('section_title', 'BP')}档案", 11, fill="#df347c", weight=700)}
+{fitted_text(182, 96, name, name_size, name_available, fill="#101824", weight=700)}
+{supporter_badge(182 + name_width + 8, 72, support)}
+{team_image}
+{fitted_text(meta_x, 130, first_line, 11, 385 - meta_x, fill="#101824", weight=700)}
+{fitted_text(182, 151, f"全球 #{number(stats.get('global_rank'))} · {number(stats.get('pp'), 1)} pp", 11, 200, fill="#101824", weight=700)}
+"""
 
 
 def _fact(x: float, label: str, value: str, *, color: str = "#101824") -> str:
@@ -66,7 +104,7 @@ def build_bp_fix_svg(payload: dict) -> tuple[str, int]:
     profile_payload = {**payload, "section_title": "BP FIX"}
     svg = f"""<svg xmlns="http://www.w3.org/2000/svg" width="{WIDTH}" height="{height}" viewBox="0 0 {WIDTH} {height}">
 <defs><linearGradient id="bp-fix-shade" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#07111d" stop-opacity="0"/><stop offset="1" stop-color="#07111d" stop-opacity=".92"/></linearGradient><pattern id="bp-fix-dots" width="17" height="17" patternUnits="userSpaceOnUse"><circle cx="1" cy="1" r="1" fill="#26303a" opacity=".06"/></pattern></defs>
-<rect width="{WIDTH}" height="{height}" fill="#f5f1e9"/><rect y="185" width="{WIDTH}" height="{height - 185}" fill="url(#bp-fix-dots)"/><rect width="420" height="4" fill="{PINK}"/><rect x="420" width="980" height="4" fill="{CYAN}"/>{bp_profile(profile_payload)}{_summary(payload)}{cards}</svg>"""
+<rect width="{WIDTH}" height="{height}" fill="#f5f1e9"/><rect y="185" width="{WIDTH}" height="{height - 185}" fill="url(#bp-fix-dots)"/><rect width="420" height="4" fill="{PINK}"/><rect x="420" width="980" height="4" fill="{CYAN}"/>{_profile(profile_payload)}{_summary(payload)}{cards}</svg>"""
     return svg, height
 
 

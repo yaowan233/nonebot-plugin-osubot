@@ -96,6 +96,37 @@ def truncate_text(
     return text[:low] + suffix
 
 
+def wrap_text(
+    value: object, max_width: float, size: int, *, separator: str = " ", font_kind: str | None = None
+) -> list[str]:
+    """Wrap every character of a label without silently dropping text."""
+    words = str(value or "").split()
+    lines: list[str] = []
+    current = ""
+    for word in words:
+        candidate = f"{current}{separator}{word}" if current else word
+        if text_width(candidate, size, font_kind=font_kind) <= max_width:
+            current = candidate
+            continue
+        if current:
+            lines.append(current)
+            current = ""
+        while text_width(word, size, font_kind=font_kind) > max_width:
+            split_at, high = 1, len(word)
+            while split_at < high:
+                middle = (split_at + high + 1) // 2
+                if text_width(word[:middle], size, font_kind=font_kind) <= max_width:
+                    split_at = middle
+                else:
+                    high = middle - 1
+            lines.append(word[:split_at])
+            word = word[split_at:]
+        current = word
+    if current:
+        lines.append(current)
+    return lines
+
+
 @lru_cache(maxsize=512)
 def file_data_uri(path: Path) -> str:
     mime = mimetypes.guess_type(path.name)[0] or "application/octet-stream"

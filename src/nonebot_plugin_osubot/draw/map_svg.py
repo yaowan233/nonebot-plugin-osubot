@@ -10,6 +10,7 @@ from itertools import groupby, zip_longest
 from math import pi
 
 from .svg_components import STAR_STOPS, fitted_text, image, number, rank_seal, text
+from .svg_render import wrap_text as _wrap_text
 from .svg_render import CARD_ASSETS, escape_text, file_data_uri, fit_text, render_svg_jpeg_async, text_width
 
 
@@ -785,37 +786,6 @@ def build_map_svg(payload: dict, *, external_background: bool = False) -> tuple[
 {body}
 </svg>"""
     return svg, height
-
-
-def _wrap_text(
-    value: object, max_width: float, size: int, *, separator: str = " ", font_kind: str | None = None
-) -> list[str]:
-    """Wrap every character of a label without silently dropping trailing tags."""
-    words = str(value or "").split()
-    lines: list[str] = []
-    current = ""
-    for word in words:
-        candidate = f"{current}{separator}{word}" if current else word
-        if text_width(candidate, size, font_kind=font_kind) <= max_width:
-            current = candidate
-            continue
-        if current:
-            lines.append(current)
-            current = ""
-        while text_width(word, size, font_kind=font_kind) > max_width:
-            split_at, high = 1, len(word)
-            while split_at < high:
-                middle = (split_at + high + 1) // 2
-                if text_width(word[:middle], size, font_kind=font_kind) <= max_width:
-                    split_at = middle
-                else:
-                    high = middle - 1
-            lines.append(word[:split_at])
-            word = word[split_at:]
-        current = word
-    if current:
-        lines.append(current)
-    return lines
 
 
 def _mode_glyph(mode: int, x: float, y: float, color: str, *, size: int = 25) -> str:

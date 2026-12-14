@@ -167,11 +167,21 @@ def flag_uri(code):
 
 
 @lru_cache(maxsize=128)
-def art(key):
+def art(key, tint=None):
     if not key.isascii() or not key.replace("-", "").isalnum():
         return None
     path = ASSETS / f"{key}.png"
-    return file_data_uri(path) if path.is_file() else None
+    if not path.is_file():
+        return None
+    if tint is None:
+        return file_data_uri(path)
+    # Mod artwork is monochrome. Preserve its alpha on light score cards.
+    with Image.open(path) as source:
+        glyph = Image.new("RGBA", source.size, tint)
+        glyph.putalpha(source.convert("RGBA").getchannel("A"))
+        out = BytesIO()
+        glyph.save(out, "PNG")
+    return "data:image/png;base64," + base64.b64encode(out.getvalue()).decode()
 
 
 def grade(rank, x, y, width=54, fallback=None):
@@ -216,7 +226,7 @@ def star(value, x, y, width=80, height=28):
     )
 
 
-def mods_row(mods, rates, x, y, width, size=16):
+def mods_row(mods, rates, x, y, width, size=16, *, ink=None):
     """Keep acronyms and custom rates legible. Wrap unusually long combinations."""
     cursor, baseline = x, y
     parts = []
@@ -225,7 +235,7 @@ def mods_row(mods, rates, x, y, width, size=16):
         if key == "NM":
             continue
         label = f"{key} {rates[key]}" if rates.get(key) else key
-        glyph = art("V2" if key == "SV2" else key)
+        glyph = art("V2" if key == "SV2" else key, ink)
         indent = size + 4 if glyph else 0
         advance = indent + text_width(label, size) + 12
         if cursor > x and cursor + advance - 12 > x + width:
@@ -233,7 +243,7 @@ def mods_row(mods, rates, x, y, width, size=16):
         parts.extend(
             (
                 image(glyph, cursor, baseline - size + 2, size, size, contain=True),
-                text(cursor + indent, baseline, label, size, fill="#e3dee2"),
+                text(cursor + indent, baseline, label, size, fill=ink or "#e3dee2"),
             )
         )
         cursor += advance

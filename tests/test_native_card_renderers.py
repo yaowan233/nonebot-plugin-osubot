@@ -16,13 +16,11 @@ def _image_uri(color: str = "#345678") -> str:
     return "data:image/png;base64," + base64.b64encode(output.getvalue()).decode()
 
 
-def test_bp_svg_dynamic_height_and_team_alignment():
-    from nonebot_plugin_osubot.draw.bp_svg import build_bp_svg
-
-    payload = {
+def _bp_payload(count: int) -> dict:
+    return {
         "mode": "osu",
         "section_title": "最佳成绩",
-        "range_label": "BP 1–1",
+        "range_label": f"BP 1–{count}",
         "generated_at": "2026/01/01 00:00:00",
         "user": {
             "name": "player",
@@ -34,11 +32,11 @@ def test_bp_svg_dynamic_height_and_team_alignment():
         },
         "plays": [
             {
-                "index": 1,
+                "index": index + 1,
                 "title": "Map",
                 "artist": "Artist",
                 "version": "Insane",
-                "cover_data": _image_uri(),
+                "cover_data": _image_uri("#fafafa"),
                 "pp": 100,
                 "accuracy": 99,
                 "stars": 5,
@@ -46,20 +44,91 @@ def test_bp_svg_dynamic_height_and_team_alignment():
                 "speed_changes": {},
                 "date": "2026.01.01",
                 "score_version": "lazer",
+                "rank": "S",
+                "combo": 1234,
             }
+            for index in range(count)
         ],
     }
 
-    svg, height = build_bp_svg(payload)
 
-    assert height < 600
-    assert 'x="182" y="116" width="31"' in svg
-    assert "Lazer" in svg
-    assert "OSU! 最佳成绩档案" in svg
+def test_bp_svg_profile_summary_and_team_alignment():
+    from xml.etree import ElementTree
+
+    from nonebot_plugin_osubot.draw.bp_svg import build_bp_svg
+
+    payload = _bp_payload(2)
+    payload["plays"][1].update(pp=300, accuracy=98, stars=6.25)
+    svg, height = build_bp_svg(payload)
+    root = ElementTree.fromstring(svg)
+    assert root.get("data-font") == "torus"
+    assert height == int(root.get("height"))
+    team_icon = root.find(f'.//*[@href="{payload["user"]["team"]["flag_data"]}"]')
+    team_label = next(t for t in root.findall(".//{*}text") if t.text == "TEAM")
+    assert float(team_label.get("x")) > float(team_icon.get("x")) + float(team_icon.get("width"))
+    assert all(
+        s in svg for s in ("最佳成绩", "BP 1–2", "共 2 项", "200.00", "98.50%", "★ 6.25", "全球 #1", "1,000.0 pp")
+    )
+    assert all(s in svg for s in ("Map", "Artist", "Insane", "99.00%", "1,234x", "Lazer", "2026.01.01"))
 
     payload["section_title"] = "第一名成绩"
     firsts_svg, _height = build_bp_svg(payload)
-    assert "OSU! 第一名成绩档案" in firsts_svg
+    assert "第一名成绩" in firsts_svg
+
+
+@pytest.mark.parametrize("count", [1, 4, 5, 6, 30, 51, 100, 200])
+def test_bp_svg_fixed_five_columns_keep_every_play_in_one_image(count):
+    from xml.etree import ElementTree
+
+    from nonebot_plugin_osubot.draw.bp_svg import build_bp_svg
+
+    payload = _bp_payload(count)
+    svg, height = build_bp_svg(payload)
+    root = ElementTree.fromstring(svg)
+    cards = root.findall('.//*[@data-role="beatmap-card"]')
+    assert root.get("width") == "1800"
+    assert [int(card.get("data-index")) for card in cards] == list(range(1, count + 1))
+    assert len(root.findall('.//*[@data-role="star-pill"]')) == count
+    rects = [card.find("{*}rect") for card in cards]
+    assert len({rect.get("width") for rect in rects}) == 1
+    assert len({rect.get("y") for rect in rects}) == (count + 4) // 5
+    for offset in range(0, count, 5):
+        row = rects[offset : offset + 5]
+        assert len({rect.get("y") for rect in row}) == 1
+        assert float(row[0].get("x")) + float(row[-1].get("x")) + float(row[-1].get("width")) == 1800
+        for left, right in zip(row, row[1:]):
+            assert float(left.get("x")) + float(left.get("width")) < float(right.get("x"))
+    assert float(rects[-1].get("y")) + float(rects[-1].get("height")) < height
+
+
+def test_bp_svg_long_credits_and_speed_mods_wrap_inside_the_card():
+    from xml.etree import ElementTree
+
+    from nonebot_plugin_osubot.draw.bp_svg import build_bp_svg
+
+    payload = _bp_payload(6)
+    _, short_height = build_bp_svg(payload)
+    payload["plays"][0].update(
+        title="Frost Blossom " * 7 + "Finale",
+        artist="作曲家 & Artist",
+        version="[4K] " + "超长难度" * 10 + "Ending",
+        mods=["HD", "DT", "FL", "HR", "SD", "CL"],
+        speed_changes={"DT": "1.30×"},
+        accuracy=100,
+        pp=2123.45,
+        score_version="stable",
+    )
+    svg, height = build_bp_svg(payload)
+    cards = ElementTree.fromstring(svg).findall('.//*[@data-role="beatmap-card"]')
+    labels = "".join(cards[0].itertext())
+    assert height > short_height
+    assert all(s in labels for s in ("Finale", "作曲家 & Artist", "Ending", "DT 1.30×", "CL", "2,123.45", "Stable"))
+    assert "…" not in labels
+    assert len({card.find('.//*[@data-role="pp"]').get("y") for card in cards[:5]}) == 1
+    first = cards[0].find("{*}rect")
+    bottom = float(first.get("y")) + float(first.get("height"))
+    assert max(float(node.get("y")) for node in cards[0].findall("{*}text")) < bottom
+    assert bottom < float(cards[-1].find("{*}rect").get("y"))
 
 
 def test_bp_svg_empty_payload_has_safe_zero_summary():
@@ -585,35 +654,7 @@ async def test_native_bp_raster_stays_inside_local_budget():
     from nonebot_plugin_osubot.draw.bp_svg import render_bp_svg
     from nonebot_plugin_osubot.draw.svg_render import warm_up_native_renderer
 
-    play = {
-        "index": 1,
-        "title": "Map",
-        "artist": "Artist",
-        "version": "Insane",
-        "cover_data": _image_uri(),
-        "pp": 100,
-        "accuracy": 99,
-        "stars": 5,
-        "mods": [],
-        "speed_changes": {},
-        "date": "2026.01.01",
-        "score_version": "stable",
-    }
-    payload = {
-        "mode": "osu",
-        "section_title": "最佳成绩",
-        "range_label": "BP 1–20",
-        "generated_at": "2026/01/01 00:00:00",
-        "user": {
-            "name": "player",
-            "country": "CN",
-            "support_level": 0,
-            "avatar_data": _image_uri(),
-            "team": None,
-            "statistics": {"global_rank": 1, "pp": 1000},
-        },
-        "plays": [{**play, "index": index + 1} for index in range(20)],
-    }
+    payload = _bp_payload(20)
 
     # Production performs this same warm-up in a background startup task. Keep
     # the budget focused on steady-state local rendering instead of import,
@@ -624,8 +665,11 @@ async def test_native_bp_raster_stays_inside_local_budget():
     elapsed = time.perf_counter() - started
 
     with Image.open(result) as image:
-        assert image.width == 1400
+        assert image.width == 1800
         assert image.height > 1000
+        # Plain artwork and the white caption surface stay light below the header.
+        assert min(image.getpixel((190, 470))) > 235
+        assert min(image.getpixel((350, 545))) > 235
     # A typical local run stays around 0.6s. GitHub's shared Linux runners can
     # take roughly twice as long inside native resvg, so keep enough headroom
     # for host variance while still catching meaningful regressions.

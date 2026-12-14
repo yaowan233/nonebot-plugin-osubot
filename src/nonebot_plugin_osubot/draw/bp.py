@@ -14,7 +14,8 @@ from ..mods import get_mods_list, get_speed_change_labels
 from ..pp import cal_pp, cal_stars
 from ..schema.score import UnifiedScore
 from ..server import ServerFeature
-from .bp_svg import render_bp_svg
+from .bp_svg import COVER_SIZE, render_bp_svg
+from .info import _profile_background
 from .score import _player_avatar_data_uri, _team_icon_data, cal_score_info
 from .svg_render import thumbnail_data_uri
 from .utils import filter_scores_with_regex, map_dict
@@ -206,6 +207,14 @@ async def _ensure_score_tags(scores: list[UnifiedScore]) -> None:
             raise result
 
 
+async def _banner(info, source: str) -> str | None:
+    # Reuse the profile artwork. A slow or missing banner falls back to the first cover.
+    try:
+        return await asyncio.wait_for(_profile_background(info, source), timeout=2)
+    except (asyncio.TimeoutError, OSError):
+        return None
+
+
 async def draw_pfm(
     project: str,
     uid: int,
@@ -238,16 +247,13 @@ async def draw_pfm(
     resources = [asyncio.gather(*cover_tasks), _gather_optional_osu_files(osu_tasks)]
     if info is None:
         info, *_ = await asyncio.gather(get_user_info_data(uid, mode, source), *resources)
-        avatar_data, team_data = await asyncio.gather(
-            _player_avatar_data_uri(info, source),
-            _team_icon_data(info),
-        )
-    else:
-        _, _, avatar_data, team_data = await asyncio.gather(
-            *resources,
-            _player_avatar_data_uri(info, source),
-            _team_icon_data(info),
-        )
+        resources = []
+    avatar_data, team_data, banner, *_ = await asyncio.gather(
+        _player_avatar_data_uri(info, source),
+        _team_icon_data(info),
+        _banner(info, source),
+        *resources,
+    )
 
     first_index = low_bound if project in {"relist", "prlist"} and low_bound else 1
     score_indices = {id(score): index for index, score in enumerate(score_ls, start=first_index)}
@@ -271,14 +277,18 @@ async def draw_pfm(
         if "NC" in mods and "DT" in mods:
             mods.remove("DT")
         bp_index = score_indices.get(id(score), fallback_index)
+        try:
+            cover = thumbnail_data_uri(cover_path, max_width=COVER_SIZE[0], max_height=COVER_SIZE[1])
+        except OSError:
+            cover = None
         return {
             "index": bp_index,
             "title": score.beatmap.title,
             "artist": score.beatmap.artist,
             "version": score.beatmap.version,
-            "cover_data": (
-                thumbnail_data_uri(cover_path, max_width=256, max_height=145) if cover_path.exists() else None
-            ),
+            "cover_data": cover,
+            "rank": getattr(score, "rank", None),
+            "combo": getattr(score, "max_combo", None),
             "pp": pp or 0,
             "accuracy": score.accuracy,
             "stars": stars,
@@ -325,6 +335,7 @@ async def draw_pfm(
             "id": info.id,
             "name": info.username,
             "avatar_data": avatar_data,
+            "banner": banner,
             "country": info.country_code,
             "support_level": info.support_level,
             "team": ({**info.team.model_dump(), "flag_data": team_data} if info.team else None),

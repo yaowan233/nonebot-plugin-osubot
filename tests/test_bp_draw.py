@@ -140,6 +140,8 @@ async def test_bp_list_keeps_official_api_pp_while_calculating_modded_stars(tmp_
         beatmap=beatmap,
         beatmapset=None,
         pp=321.45,
+        rank="SH",
+        max_combo=1793,
         accuracy=99.0,
         mods=[SimpleNamespace(acronym="DT", settings=None)],
         ended_at=SimpleNamespace(strftime=lambda _format: "2026.01.01"),
@@ -174,6 +176,8 @@ async def test_bp_list_keeps_official_api_pp_while_calculating_modded_stars(tmp_
     assert result.getvalue() == b"image"
     assert play["pp"] == 321.45
     assert play["stars"] == 8.76
+    assert play["rank"] == "SH"
+    assert play["combo"] == 1793
 
 
 @pytest.mark.asyncio
