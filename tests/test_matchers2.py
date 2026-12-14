@@ -391,7 +391,8 @@ async def test_bp_out_of_range(app: App):
 
 
 @pytest.mark.asyncio
-async def test_bp_success(app: App):
+@pytest.mark.parametrize(("command", "index"), [("/bp 1", 1), ("/b #5", 5)])
+async def test_bp_success(app: App, command, index):
     """/bp 1 成功 → 发送图片"""
     try:
         from nonebot_plugin_osubot.matcher.bp import bp
@@ -401,16 +402,17 @@ async def test_bp_success(app: App):
     session = make_mock_session()
     session.scalar.return_value = make_mock_user(osu_id=114514)
 
-    event = fake_group_message_event_v11(message=Message("/bp 1"))
+    event = fake_group_message_event_v11(message=Message(command))
 
     with patch_session(UTILS_MODULE, session):
-        with patch(f"{BP_MODULE}.draw_score", new=AsyncMock(return_value=(FAKE_BP_IMG, 24680, 13579))):
+        with patch(f"{BP_MODULE}.draw_score", new=AsyncMock(return_value=(FAKE_BP_IMG, 24680, 13579))) as draw:
             async with app.test_matcher(bp) as ctx:
                 adapter = nonebot.get_adapter(OnebotV11Adapter)
                 bot = ctx.create_bot(base=Bot, adapter=adapter)
                 ctx.receive_event(bot, event)
                 ctx.should_call_send(event, img_msg(event, FAKE_BP_IMG), result={"message_id": 1})
                 ctx.should_finished()
+    assert draw.await_args.kwargs["best"] == index
 
 
 @pytest.mark.asyncio
@@ -524,7 +526,8 @@ async def test_pr_error_not_bound(app: App):
 
 
 @pytest.mark.asyncio
-async def test_pr_success(app: App):
+@pytest.mark.parametrize(("command", "index"), [("/pr", 1), ("/p 3", 3), ("/p #3", 3)])
+async def test_pr_success(app: App, command, index):
     """/pr 成功 → 发送图片"""
     try:
         from nonebot_plugin_osubot.matcher.pr import pr
@@ -534,23 +537,36 @@ async def test_pr_success(app: App):
     session = make_mock_session()
     session.scalar.return_value = make_mock_user(osu_id=114514)
 
-    event = fake_group_message_event_v11(message=Message("/pr"))
+    event = fake_group_message_event_v11(message=Message(command))
 
     with patch_session(UTILS_MODULE, session):
-        with patch(f"{PR_MODULE}.draw_score", new=AsyncMock(return_value=(FAKE_PR_IMG, 24680, 13579))):
+        with patch(f"{PR_MODULE}.draw_score", new=AsyncMock(return_value=(FAKE_PR_IMG, 24680, 13579))) as draw:
             async with app.test_matcher(pr) as ctx:
                 adapter = nonebot.get_adapter(OnebotV11Adapter)
                 bot = ctx.create_bot(base=Bot, adapter=adapter)
                 ctx.receive_event(bot, event)
                 ctx.should_call_send(event, img_msg(event, FAKE_PR_IMG), result={"message_id": 1})
                 ctx.should_finished()
+    assert draw.await_args.args[7] == index
 
     from nonebot_plugin_osubot.matcher.map_context import get_last_map_id, get_last_set_id
 
     assert get_last_map_id(event) == "24680"
     assert await get_last_set_id(event) == "13579"
-    groupmate_event = fake_group_message_event_v11(user_id=87654321, message=Message("/预览"))
-    assert get_last_map_id(groupmate_event) == "24680"
+    from nonebot_plugin_osubot.matcher.map import osu_map
+
+    groupmate_event = fake_group_message_event_v11(user_id=87654321, group_id=event.group_id, message=Message("/map"))
+    session.scalar.return_value = None  # The groupmate has no bound osu! account.
+    with (
+        patch_session(UTILS_MODULE, session),
+        patch(f"{MAP_MODULE}.draw_map_info", new=AsyncMock(return_value=FAKE_MAP_IMG)) as draw_map,
+    ):
+        async with app.test_matcher(osu_map) as ctx:
+            bot = ctx.create_bot(base=Bot, adapter=adapter)
+            ctx.receive_event(bot, groupmate_event)
+            ctx.should_call_send(groupmate_event, img_msg(groupmate_event, FAKE_MAP_IMG), result={"message_id": 2})
+            ctx.should_finished()
+    draw_map.assert_awaited_once_with("24680", [])
     assert await get_last_set_id(groupmate_event) == "13579"
 
 
@@ -562,10 +578,10 @@ async def test_recent_success_remembers_map(app: App):
 
     session = make_mock_session()
     session.scalar.return_value = make_mock_user(osu_id=114514)
-    event = fake_group_message_event_v11(message=Message("/re"))
+    event = fake_group_message_event_v11(message=Message("/r 3 +HD"))
 
     with patch_session(UTILS_MODULE, session):
-        with patch(f"{PR_MODULE}.draw_score", new=AsyncMock(return_value=(FAKE_PR_IMG, 97531, 86420))):
+        with patch(f"{PR_MODULE}.draw_score", new=AsyncMock(return_value=(FAKE_PR_IMG, 97531, 86420))) as draw:
             async with app.test_matcher(recent) as ctx:
                 adapter = nonebot.get_adapter(OnebotV11Adapter)
                 bot = ctx.create_bot(base=Bot, adapter=adapter)
@@ -574,6 +590,8 @@ async def test_recent_success_remembers_map(app: App):
                 ctx.should_finished()
 
     assert get_last_map_id(event) == "97531"
+    assert draw.await_args.args[4] == ["HD"]
+    assert draw.await_args.args[7] == 3
     assert await get_last_set_id(event) == "86420"
 
 

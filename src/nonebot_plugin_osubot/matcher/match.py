@@ -1,10 +1,8 @@
 import asyncio
 import base64
 
-from nonebot import on_command
 from nonebot.log import logger
-from nonebot.params import CommandArg
-from nonebot.internal.adapter import Bot, Message, Event
+from nonebot.internal.adapter import Bot, Event
 from nonebot_plugin_alconna import UniMessage
 
 try:
@@ -20,9 +18,11 @@ except ImportError:
         pass
 
 
+from .registration import CommandArgs, osu_command
+from .map_context import get_last_match_id, remember_match
 from ..draw.match_history import draw_match_history
 
-match = on_command("match", aliases={"mp"}, priority=11, block=True)
+match = osu_command("match", aliases={"mp"})
 
 SEND_RETRIES = 2
 SEND_RETRY_INTERVAL = 2
@@ -97,8 +97,8 @@ async def _send_one_by_one(images: list[bytes]):
 
 
 @match.handle()
-async def _help(bot: Bot, arg: Message = CommandArg(), event: Event = None):
-    arg = arg.extract_plain_text().strip()
+async def _help(bot: Bot, arg: CommandArgs, event: Event):
+    arg = arg.extract_plain_text().strip() or get_last_match_id(event)
     if not arg or not arg.isdigit():
         await match.finish("请输入比赛/多人房 ID，例如：/mp 3985712")
     try:
@@ -107,6 +107,7 @@ async def _help(bot: Bot, arg: Message = CommandArg(), event: Event = None):
         logger.opt(exception=e).error(f"绘制 match 历史失败: match_id={arg}")
         await match.finish(f"查询失败，请稍后再试或联系管理员\n错误信息: {e}")
 
+    remember_match(event, arg)
     # 单图：直接回复发送
     if len(pages) == 1:
         await _send_with_retry(lambda: UniMessage.image(raw=pages[0]).finish(reply_to=True))

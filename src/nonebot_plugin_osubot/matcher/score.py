@@ -1,20 +1,18 @@
-from nonebot import on_command
 from nonebot.typing import T_State
 from nonebot.internal.adapter import Event
 from nonebot_plugin_alconna import UniMessage
 
+from .registration import osu_command
 from ..utils import NGM
 from .utils import split_msg
 from .map_context import get_last_map_id, remember_map
 from ..draw import get_score_data, draw_score_history
 from ..exceptions import NetworkError
 
-score = on_command("score", aliases={"sc"}, priority=11, block=True)
-score_history = on_command(
+score = osu_command("score", aliases={"s", "sc"})
+score_history = osu_command(
     "scorelist",
-    aliases={"sl", "scorehistory", "历史成绩"},
-    priority=11,
-    block=True,
+    aliases={"ss", "sl", "scorehistory", "历史成绩"},
 )
 
 

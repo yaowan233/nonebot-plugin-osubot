@@ -13,11 +13,13 @@ class BeatmapContext:
 
 
 _contexts: ExpiringDict = ExpiringDict(max_len=10000, max_age_seconds=30 * 60)
+_match_ids: ExpiringDict = ExpiringDict(max_len=10000, max_age_seconds=30 * 60)
 
 
 def _context_key(event: Event) -> str:
     adapter_scope = f"{event.__class__.__module__}:{getattr(event, 'self_id', '')}"
-    if group_id := getattr(event, "group_id", None):
+    group_id = getattr(event, "group_id", None) or getattr(event, "group_openid", None)
+    if group_id is not None:
         return f"{adapter_scope}:group:{group_id}"
     if channel_id := getattr(event, "channel_id", None):
         guild_id = getattr(event, "guild_id", None)
@@ -55,6 +57,14 @@ def get_last_map_id(event: Event) -> str | None:
     return context.map_id if context else None
 
 
+def remember_match(event: Event, match_id: str) -> None:
+    _match_ids[_context_key(event)] = match_id
+
+
+def get_last_match_id(event: Event) -> str | None:
+    return _match_ids.get(_context_key(event))
+
+
 async def get_last_set_id(event: Event) -> str | None:
     key = _context_key(event)
     context = _contexts.get(key)
@@ -66,11 +76,14 @@ async def get_last_set_id(event: Event) -> str | None:
         return None
 
     data = await osu_api("map", map_id=int(context.map_id))
-    context.set_id = str(data["beatmapset_id"])
-    _contexts[key] = context
-    return context.set_id
+    set_id = str(data["beatmapset_id"])
+    # Another group member may have selected a new map during the lookup.
+    if _contexts.get(key) is context:
+        context.set_id = set_id
+    return set_id
 
 
 def clear_contexts() -> None:
     """Clear cached contexts; intended for tests."""
     _contexts.clear()
+    _match_ids.clear()

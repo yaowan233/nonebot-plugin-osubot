@@ -1,18 +1,17 @@
-from nonebot import on_command
-from nonebot.params import CommandArg
-from nonebot.internal.adapter import Event, Message
+from nonebot.internal.adapter import Event
 from nonebot_plugin_alconna import UniMessage
 
+from .registration import CommandArgs, osu_command
 from .map_context import get_last_map_id, remember_map
 from ..utils import extract_beatmap_id
 from ..info import get_bg
 from ..exceptions import NetworkError
 
-getbg = on_command("getbg", aliases={"bg"}, priority=11, block=True)
+getbg = osu_command("getbg", aliases={"gb", "bg"})
 
 
 @getbg.handle()
-async def _get_bg(event: Event, bg: Message = CommandArg()):
+async def _get_bg(event: Event, bg: CommandArgs):
     raw_map_id = bg.extract_plain_text().strip()
     explicit_map_id = extract_beatmap_id(raw_map_id) or raw_map_id
     bg = explicit_map_id or get_last_map_id(event)

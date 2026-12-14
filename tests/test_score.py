@@ -45,7 +45,8 @@ async def test_draw_score_can_return_selected_beatmap_context(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_draw_score_can_return_selected_bp_and_fetch_enough_for_mod_filter(tmp_path):
+@pytest.mark.parametrize(("project", "pool_size"), [("bp", 200), ("recent", 100), ("pr", 100)])
+async def test_draw_score_can_return_selected_score_and_fetch_enough_for_mod_filter(tmp_path, project, pool_size):
     from nonebot_plugin_osubot.draw.score import draw_score
 
     score = SimpleNamespace(
@@ -54,7 +55,7 @@ async def test_draw_score_can_return_selected_bp_and_fetch_enough_for_mod_filter
     )
     user = SimpleNamespace(id=114514)
     module = "nonebot_plugin_osubot.draw.score"
-    get_scores = AsyncMock(return_value=[score])
+    get_scores = AsyncMock(return_value=[SimpleNamespace(mods=[]), score])
 
     with (
         patch(f"{module}.map_path", tmp_path),
@@ -66,7 +67,7 @@ async def test_draw_score_can_return_selected_bp_and_fetch_enough_for_mod_filter
         patch(f"{module}.draw_score_pic", new=AsyncMock(return_value=BytesIO(FAKE_IMG))),
     ):
         image, selected_score = await draw_score(
-            "bp",
+            project,
             114514,
             True,
             "osu",
@@ -78,7 +79,8 @@ async def test_draw_score_can_return_selected_bp_and_fetch_enough_for_mod_filter
 
     assert image.getvalue() == FAKE_IMG
     assert selected_score is score
-    assert get_scores.call_args.kwargs["limit"] == 200
+    assert get_scores.call_args.kwargs["limit"] == pool_size
+    assert get_scores.call_args.kwargs["include_failed"] == (project != "pr")
 
 
 def test_map_score_conversion_keeps_pp_and_beatmap_metadata():

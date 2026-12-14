@@ -1569,7 +1569,7 @@ requires-dist = [
     { name = "expiringdict", specifier = ">=1.2.2" },
     { name = "httpx", specifier = ">=0.23.3" },
     { name = "matplotlib", specifier = ">=3.7.1" },
-    { name = "nonebot-plugin-alconna", specifier = ">=0.46.4" },
+    { name = "nonebot-plugin-alconna", specifier = ">=0.62.1" },
     { name = "nonebot-plugin-apscheduler", specifier = ">=0.4.0" },
     { name = "nonebot-plugin-htmlrender", extras = ["playwright"], specifier = ">=0.8.0,<0.9" },
     { name = "nonebot-plugin-orm", specifier = ">=0.5.0" },

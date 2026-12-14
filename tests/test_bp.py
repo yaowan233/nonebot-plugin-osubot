@@ -249,8 +249,8 @@ async def test_bp_network_error(app: App):
 
 
 @pytest.mark.asyncio
-async def test_pfm_success(app: App):
-    """/pfm：无范围参数时默认查询 BP 1-30。"""
+@pytest.mark.parametrize(("command", "limit"), [("/pfm", 30), ("/bs", 20), ("/bs 5", 5), ("/bs #1", 1)])
+async def test_pfm_success(app: App, command, limit):
     try:
         from nonebot_plugin_osubot.matcher.bp import pfm
     except ImportError:
@@ -261,7 +261,7 @@ async def test_pfm_success(app: App):
     session = make_mock_session()
     session.scalar.return_value = make_mock_user()
 
-    event = fake_group_message_event_v11(message=Message("/pfm"))
+    event = fake_group_message_event_v11(message=Message(command))
 
     with patch_session(UTILS_MODULE, session):
         with patch(f"{BP_MODULE}.draw_bp", new=AsyncMock(return_value=BytesIO(FAKE_IMG))) as mock_draw:
@@ -272,7 +272,7 @@ async def test_pfm_success(app: App):
                 ctx.should_call_send(event, _img_msg(event), result={"message_id": 1})
                 ctx.should_finished()
 
-    assert mock_draw.call_args.args[5:7] == (1, 30)
+    assert mock_draw.call_args.args[5:7] == (1, limit)
 
 
 @pytest.mark.asyncio
@@ -397,7 +397,8 @@ async def test_pfm_network_error(app: App):
 
 
 @pytest.mark.asyncio
-async def test_tbp_success(app: App):
+@pytest.mark.parametrize(("command", "days"), [("/tbp", 1), ("/t 7", 7), ("/t ＃7", 7)])
+async def test_tbp_success(app: App, command, days):
     """/tbp ：调用 draw_bp project=tbp，回复图片。"""
     try:
         from nonebot_plugin_osubot.matcher.bp import tbp
@@ -409,7 +410,7 @@ async def test_tbp_success(app: App):
     session = make_mock_session()
     session.scalar.return_value = make_mock_user()
 
-    event = fake_group_message_event_v11(message=Message("/tbp"))
+    event = fake_group_message_event_v11(message=Message(command))
 
     with patch_session(UTILS_MODULE, session):
         with patch(f"{BP_MODULE}.draw_bp", new=AsyncMock(return_value=BytesIO(FAKE_IMG))) as mock_draw:
@@ -423,7 +424,7 @@ async def test_tbp_success(app: App):
     # 验证 project 参数是 "tbp"
     mock_draw.assert_awaited_once()
     assert mock_draw.call_args[0][0] == "tbp"
-    assert mock_draw.call_args[0][7] == 1
+    assert mock_draw.call_args[0][7] == days
 
 
 @pytest.mark.asyncio

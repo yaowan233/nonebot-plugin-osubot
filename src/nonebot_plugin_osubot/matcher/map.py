@@ -1,8 +1,8 @@
-from nonebot import on_command
 from nonebot.typing import T_State
 from nonebot.internal.adapter import Event
 from nonebot_plugin_alconna import UniMessage
 
+from .registration import osu_command
 from .utils import split_msg
 from .map_context import get_last_map_id, get_last_set_id, remember_map, remember_set
 from ..exceptions import NetworkError
@@ -10,8 +10,8 @@ from ..beatmap_validation import SuspiciousBeatmapError
 from ..draw import draw_map_info, draw_bmap_info
 from ..performance import PerformanceScenarioError, parse_performance_scenario
 
-osu_map = on_command("map", aliases={"m"}, priority=11, block=True)
-bmap = on_command("bmap", aliases={"bm"}, priority=11, block=True)
+osu_map = osu_command("map", aliases={"m"})
+bmap = osu_command("bmap", aliases={"bm"})
 
 
 @osu_map.handle(parameterless=[split_msg()])

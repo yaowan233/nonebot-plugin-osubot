@@ -1,14 +1,14 @@
-from nonebot import on_command
 from nonebot.typing import T_State
 from nonebot_plugin_alconna import UniMessage
 
+from .registration import osu_command
 from ..draw.bp_fix import draw_bp_fix
 from ..exceptions import NetworkError
 from ..utils import NGM
 from .utils import split_msg
 
 
-bp_fix = on_command("fix", aliases={"bpfix", "理论fc"}, priority=11, block=True)
+bp_fix = osu_command("fix", aliases={"bf", "bpfix", "理论fc"})
 
 
 @bp_fix.handle(parameterless=[split_msg()])

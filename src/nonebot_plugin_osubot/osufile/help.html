@@ -184,10 +184,10 @@
     <section class="group-grid">
       <div class="group wide"><div class="group-title">ppysb 服务器查询</div><div class="rows">
         <div class="row"><code>/sbbind &lt;玩家&gt;</code><span>绑定 ppysb 账号</span></div>
-        <div class="row"><code>/mode:4 &amp;sb</code><span>设置 ppysb 独立默认模式</span></div>
+        <div class="row"><code>/mode :4 &amp;sb</code><span>设置 ppysb 独立默认模式</span></div>
         <div class="row"><code>/info &amp;sb</code><span>查询已绑定 SB 玩家资料</span></div>
-        <div class="row"><code>/bl:4 &amp;sb</code><span>查询 RX std BP 1–30</span></div>
-        <div class="row"><code>/rl:5 &amp;sb</code><span>查询 RX taiko 最近游玩</span></div>
+        <div class="row"><code>/bl :4 &amp;sb</code><span>查询 RX std BP 1–30</span></div>
+        <div class="row"><code>/rl :5 &amp;sb</code><span>查询 RX taiko 最近游玩</span></div>
         <div class="row"><code>/sc &lt;mapid&gt;:6 &amp;sb</code><span>查询 RX catch 谱面成绩</span></div>
         <div class="row"><code>/sbunbind</code><span>解除 ppysb 账号绑定</span></div>
         <div class="row"><code>模式 0 / 1 / 2 / 3</code><span>std / taiko / catch / mania</span></div>
@@ -198,14 +198,28 @@
       <div class="group wide"><div class="group-title">g0v0 服务器查询</div><div class="rows">
         <div class="row"><code>/gubind &lt;玩家&gt;</code><span>绑定 g0v0（咕哦服）账号</span></div>
         <div class="row"><code>/info &amp;gu</code><span>查询已绑定 g0v0 玩家资料</span></div>
-        <div class="row"><code>/bl:4 &amp;gu</code><span>查询 RX std BP 1–30</span></div>
-        <div class="row"><code>/rl:5 &amp;gu</code><span>查询 RX taiko 最近游玩</span></div>
+        <div class="row"><code>/bl :4 &amp;gu</code><span>查询 RX std BP 1–30</span></div>
+        <div class="row"><code>/rl :5 &amp;gu</code><span>查询 RX taiko 最近游玩</span></div>
         <div class="row"><code>/sc &lt;mapid&gt;:6 &amp;gu</code><span>查询 RX catch 谱面成绩</span></div>
         <div class="row"><code>/guunbind</code><span>解除 g0v0 账号绑定</span></div>
         <div class="row"><code>模式 0 / 1 / 2 / 3</code><span>std / taiko / catch / mania</span></div>
         <div class="row"><code>模式 4 / 5 / 6 / 8</code><span>RX std / RX taiko / RX catch / AP std</span></div>
         <div class="row"><code>其他查询与分析指令</code><span>/bp /re /pr /pl /sl /first /bpa 等均支持 &amp;gu（/hs 仅支持官网）</span></div>
         <div class="row"><code>/fix &amp;gu</code><span>常规模式 0–3 支持 BP Fix；RX/AP 暂不支持</span></div>
+      </div></div>
+
+      <div class="group wide"><div class="group-title">短命令速查</div><div class="rows">
+        <div class="row"><code>/b · /bs</code><span>/b #5 查第 5 条 BP，/bs 5 列出前 5 条</span></div>
+        <div class="row"><code>/r · /rs</code><span>/r 3 查最近第 3 次游玩，/rs 5 +HD 列出最近 5 条 HD 成绩（含未通过）</span></div>
+        <div class="row"><code>/p · /ps</code><span>/p #3 查最近第 3 次通过，/ps #3-5 列出第 3 至 5 条通过成绩</span></div>
+        <div class="row"><code>/bs · /rs · /ps</code><span>不带参数时默认列出 20 条</span></div>
+        <div class="row"><code>/s · /ss</code><span>指定谱面的成绩：单条 / 各 Mod 组合列表</span></div>
+        <div class="row"><code>/t · /ba · /bf</code><span>/t 7 查过去 7 天新增的 BP，/ba 分析 BP，/bf 查看理论 FC</span></div>
+        <div class="row"><code>/bi · /ub · /i</code><span>绑定 / 解绑 / 玩家资料</span></div>
+        <div class="row"><code>/mo · /sm</code><span>查看或设置默认模式，例如 /mo m</span></div>
+        <div class="row"><code>/a · /gb</code><span>谱面试听 / 谱面背景</span></div>
+        <div class="row"><code>/j · /rec</code><span>个性化谱面推荐</span></div>
+        <div class="row"><code>/mra · /h</code><span>多人房评分 / 命令帮助</span></div>
       </div></div>
 
       <div class="group"><div class="group-title">账号与资料</div><div class="rows">

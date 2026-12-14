@@ -1,10 +1,10 @@
 import math
 
-from nonebot import on_command
 from nonebot.typing import T_State
 from nonebot.internal.adapter import Event
 from nonebot_plugin_alconna import UniMessage
 
+from .registration import osu_command
 from ..api import osu_api
 from .utils import split_msg
 from ..exceptions import NetworkError
@@ -13,11 +13,9 @@ from .map_context import get_last_map_id, remember_map_and_set
 from ..draw.osu_preview import render_preview, draw_osu_preview, draw_full_osu_preview
 
 video_preview_commands = {"视频预览", "完整视频", "vpreview", "vp"}
-generate_preview = on_command(
+generate_preview = osu_command(
     "预览",
     aliases={"preview", "完整预览", *video_preview_commands},
-    priority=11,
-    block=True,
 )
 
 
@@ -49,7 +47,7 @@ async def _(event: Event, state: T_State):
         await UniMessage.text("模式应为0-3！\n0: std\n1:taiko\n2:ctb\n3: mania").finish()
     state["mode"] = normalize_map_mode(state["mode"], int(data["mode_int"]))
 
-    command = state["_prefix"]["command"][0]
+    command = state["command_name"]
     is_video_command = command in video_preview_commands
     want_gif = is_gif_preview(state)
     is_full_video = is_video_command or (command == "完整预览" and want_gif)

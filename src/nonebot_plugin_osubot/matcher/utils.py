@@ -2,10 +2,11 @@ import re
 
 from nonebot.internal.params import Depends
 from nonebot_plugin_alconna import At, UniMsg
-from nonebot.params import T_State, CommandArg
-from nonebot.internal.adapter import Event, Message
+from nonebot.typing import T_State
+from nonebot.internal.adapter import Event
 from nonebot_plugin_orm import get_session
 
+from .registration import CommandArgs
 from ..utils import extract_beatmap_id, extract_beatmapset_id, mods2list
 from ..api import get_server, get_uid_by_name, osu_api
 from ..bindings import find_binding, get_binding_spec
@@ -16,22 +17,12 @@ FILTER_PATTERN = (
     r"title\s*(!=|~=|=|~)\s*(.*?)(?=\s*(?:[:：]\s*|\+|\#|\d+\s*-\s*\d+|\w+\s*(?:!=|>=|<=|~=|=|>|<|~)|$))|"
     r"(\w+)\s*(!=|>=|<=|~=|=|>|<|~)\s*(\"[^\"]*\"|'[^']*'|[^\s,，]+)"
 )
-pattern = r"[:：]\s*(\w+)|[\+＋]\s*([\w,，]+)|[#＃]\s*(\d+)|(\d+\s*-\s*\d+)|[＆&]\s*(\w+)|" + FILTER_PATTERN
+pattern = (
+    r"[:：]\s*(\w+)|[\+＋]\s*([\w,，]+)|"
+    r"(?:[#＃]\s*)?(\d+\s*-\s*\d+)|[#＃]\s*(\d+)|[＆&]\s*(\w+)|" + FILTER_PATTERN
+)
 
-BP_COMMANDS = {
-    "bp",
-    "pfm",
-    "bplist",
-    "bl",
-    "tbp",
-    "nb",
-    "todaybp",
-    "first",
-    "firsts",
-    "fs",
-    "榜一",
-    "第一名",
-}
+SCORE_NUMBER_COMMANDS = {"bp", "pfm", "recent", "pr", "rl", "pl", "tbp"}
 
 
 def _resolve_query_platform_user_id(event: Event, msg: UniMsg) -> str:
@@ -105,7 +96,7 @@ def parse_bp_filter_text(arg: str) -> tuple[list[tuple[str, str, str]], str]:
 
 
 def split_msg():
-    async def dependency(event: Event, state: T_State, msg: UniMsg, arg: Message = CommandArg()):
+    async def dependency(event: Event, state: T_State, msg: UniMsg, arg: CommandArgs):
         qq = _resolve_query_platform_user_id(event, msg)
         user_data = await find_binding("osu", qq, session_factory=get_session)
         bindings = {"osu": user_data}
@@ -127,10 +118,10 @@ def split_msg():
         arg = (
             arg.extract_plain_text().strip().replace("＝", "=").replace("：", ":").replace("＆", "&").replace("＃", "#")
         )
-        command = state.get("_prefix", {}).get("command", [""])[0]
-        if command in BP_COMMANDS:
+        command = state["canonical_command"]
+        if command in {"bp", "pfm", "tbp", "first"}:
             arg = extract_bp_shorthands(arg, state["query"])
-        set_commands = {"bmap", "bm", "osudl", "dl", "反键"}
+        set_commands = {"bmap", "osudl", "反键"}
         if command in set_commands:
             url_target = extract_beatmapset_id(arg)
             if not url_target and (linked_map_id := extract_beatmap_id(arg)):
@@ -141,6 +132,7 @@ def split_msg():
         if url_target:
             state["target"] = url_target
             arg = re.sub(r"(?:https?://)?osu\.ppy\.sh/\S+", "", arg)
+        hash_number = None
         matches = re.findall(pattern, arg)
         for match in matches:
             if match[0]:
@@ -149,10 +141,10 @@ def split_msg():
             if match[1]:
                 state["mods"] = mods2list(match[1])
             if match[2]:
-                state["day"] = int(match[2])
-            if match[3]:
-                low, high = (int(value.strip()) for value in match[3].split("-"))
+                low, high = (int(value.strip()) for value in match[2].split("-"))
                 state["range"] = f"{min(low, high)}-{max(low, high)}"
+            if match[3]:
+                hash_number = match[3]
             if match[4]:
                 try:
                     state["source"] = get_server(match[4]).id
@@ -164,12 +156,28 @@ def split_msg():
                 value = match[9].strip().strip("\"'")
                 state["query"].append((match[7], match[8], value))
         arg = re.sub(pattern, "", arg)
-        arg = " " + arg
-        matches = re.findall(r"(?<=\s)\d+(?=\s|$)", arg)
-        if matches:
-            last_match = matches[-1]  # 获取最后一个匹配的数字
-            state["target"] = last_match
-            arg = re.sub(r"(?<=\s)\d+(?=\s|$)", "", arg)
+        uses_score_number = command in SCORE_NUMBER_COMMANDS
+        if not uses_score_number:
+            state["day"] = int(hash_number or 0)
+        # An explicit index or range leaves digits in the player's name intact.
+        if uses_score_number and hash_number is not None:
+            state["target"] = hash_number
+        elif not state["range"] or command == "tbp" or not uses_score_number:
+            numbers = list(re.finditer(r"(?<!\S)\d+(?!\S)", arg))
+            if numbers:
+                last = numbers[-1]
+                state["target"] = last[0]
+                arg = arg[: last.start()] + arg[last.end() :]
+
+        alias = state["command_name"]
+        number = state["target"]
+        if alias in {"b", "bs", "r", "rs", "p", "ps"} and number == "0" and not state["range"]:
+            state["range"] = "1-200" if alias in {"b", "bs"} else "1-100"
+        if command in {"pfm", "rl", "pl"} and not state["range"]:
+            if number is not None:
+                state["range"] = f"1-{number}"
+            elif alias in {"bs", "rs", "ps"} and not (state["query"] or state["mods"]):
+                state["range"] = "1-20"
         if arg.strip():
             state["username"] = arg.strip()
             try:

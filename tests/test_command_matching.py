@@ -1,0 +1,147 @@
+from contextlib import AsyncExitStack
+
+import nonebot
+import pytest
+from nonebot.adapters.onebot.v11 import Adapter, Bot, Message, MessageSegment
+
+from fake import fake_group_message_event_v11
+
+
+def test_osubot_registers_only_alconna_matchers(after_nonebot_init):
+    from nonebot_plugin_alconna import AlconnaMatcher
+
+    matchers = nonebot.get_plugin("nonebot_plugin_osubot").matcher
+    assert matchers
+    assert all(issubclass(matcher, AlconnaMatcher) for matcher in matchers)
+
+
+async def test_space_can_start_the_next_text_segment():
+    from nonebot_plugin_osubot.matcher.registration import _first_word
+
+    message = Message([MessageSegment.text("/bp"), MessageSegment.text(" +HD")])
+    assert await _first_word(fake_group_message_event_v11(message=message)) == "/bp"
+
+
+@pytest.mark.parametrize(
+    ("command", "text"),
+    [
+        ("bp", "/bp5"),
+        ("bp", "/bp+HD"),
+        ("bp", "/bp#2"),
+        ("bp", "/bp＆gu"),
+        ("bp", Message("/bp") + MessageSegment.at(123)),
+        ("bp", "/bpa"),
+        ("osu_map", "/mode"),
+        ("osu_map", "/m123"),
+        ("info", '"/info" peppy'),
+        ("info", "/information:m"),
+        ("info", "/info:m"),
+        ("info", "/info：m"),
+        ("recommend", "/推荐谱面列表"),
+        ("convert", "/cv--set 123"),
+        ("unbind", "/unbind peppy"),
+        ("unbind", "/unbind+HD"),
+    ],
+)
+async def test_commands_reject_partial_heads_and_unexpected_arguments(app, command, text):
+    from nonebot_plugin_osubot.matcher.bind import unbind
+    from nonebot_plugin_osubot.matcher.bp import bp
+    from nonebot_plugin_osubot.matcher.info import info
+    from nonebot_plugin_osubot.matcher.map import osu_map
+    from nonebot_plugin_osubot.matcher.map_convert import convert
+    from nonebot_plugin_osubot.matcher.recommend import recommend
+
+    matchers = {
+        "bp": bp,
+        "info": info,
+        "osu_map": osu_map,
+        "recommend": recommend,
+        "convert": convert,
+        "unbind": unbind,
+    }
+    matcher = matchers[command]
+    async with app.test_matcher(matcher) as ctx:
+        bot = ctx.create_bot(base=Bot, adapter=nonebot.get_adapter(Adapter))
+        ctx.receive_event(bot, fake_group_message_event_v11(message=Message(text)))
+        ctx.should_not_pass_rule(matcher)
+
+
+@pytest.mark.parametrize(
+    ("text", "expected_name", "expected_args"),
+    [
+        ("/bp", "bp", ""),
+        ("/bp +HD", "bp", "+HD"),
+        ("/bpa +HD", "bpa", "+HD"),
+        ("/bp分析 ：m", "bp分析", "：m"),
+        ("/tbp #2", "tbp", "#2"),
+        ("/mode :4 &sb", "mode", ":4 &sb"),
+        ("/m 123", "m", "123"),
+        ("/推荐谱面 ＆gu", "推荐谱面", "＆gu"),
+    ],
+)
+async def test_only_the_intended_command_matches(app, text, expected_name, expected_args):
+    from nonebot_plugin_alconna import UniMessage
+    from nonebot_plugin_osubot.matcher.bp import bp, tbp
+    from nonebot_plugin_osubot.matcher.bp_analyze import bp_analyze
+    from nonebot_plugin_osubot.matcher.map import osu_map
+    from nonebot_plugin_osubot.matcher.recommend import recommend
+    from nonebot_plugin_osubot.matcher.registration import _command_args, _first_word
+    from nonebot_plugin_osubot.matcher.update_mode import update_mode
+
+    bot = Bot(nonebot.get_adapter(Adapter), "1")
+    event = fake_group_message_event_v11(message=Message(text))
+    matched = []
+    async with AsyncExitStack() as stack:
+        for matcher in (bp, bp_analyze, tbp, osu_map, update_mode, recommend):
+            state = {}
+            if await matcher.check_rule(bot, event, state, stack, {}):
+                args = await _command_args(UniMessage(text), await _first_word(event))
+                matched.append((state["command_name"], args.extract_plain_text()))
+    assert matched == [(expected_name, expected_args)]
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("/b 5", "bp"),
+        ("/bs 300pp+", "pfm"),
+        ("/ba", "bpa"),
+        ("/bf", "fix"),
+        ("/t #2", "tbp"),
+        ("/r 3", "recent"),
+        ("/rs", "rl"),
+        ("/p 2", "pr"),
+        ("/ps", "pl"),
+        ("/s 123", "score"),
+        ("/ss 123", "scorelist"),
+        ("/bi peppy", "bind"),
+        ("/ub", "unbind"),
+        ("/mo m", "更新模式"),
+        ("/sm", "更新模式"),
+        ("/i peppy", "info"),
+        ("/h bs", "osuhelp"),
+        ("/a 123", "au"),
+        ("/gb", "getbg"),
+        ("/j", "推荐"),
+        ("/rec farm", "推荐"),
+        ("/mra 123", "rating"),
+        ("/ra 123", "回放分析"),
+        ("/b5", None),
+        ("/bs+HD", None),
+        ("/rscore", None),
+        ("/s:4", None),
+        ("/ub peppy", None),
+    ],
+)
+async def test_yumu_aliases_have_unique_exact_routes(app, text, expected):
+    bot = Bot(nonebot.get_adapter(Adapter), "1")
+    event = fake_group_message_event_v11(message=Message(text))
+    matched = []
+    async with AsyncExitStack() as stack:
+        for matcher in nonebot.get_plugin("nonebot_plugin_osubot").matcher:
+            if matcher.command().meta.hide:
+                continue  # Passive listeners have separate event rules.
+            state = {}
+            if await matcher.check_rule(bot, event, state, stack, {}):
+                matched.append(state["canonical_command"])
+    assert matched == ([] if expected is None else [expected])

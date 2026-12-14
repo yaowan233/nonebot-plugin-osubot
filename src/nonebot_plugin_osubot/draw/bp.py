@@ -155,15 +155,15 @@ async def select_bp_scores(
         mods_ls = get_mods_list(candidates, mods)
         if low_bound > len(mods_ls):
             raise NetworkError(f"未找到开启 {'|'.join(mods)} Mods的成绩")
-        selected = [candidates[i] for i in mods_ls[low_bound - 1 : high_bound]]
-    else:
-        selected = candidates[low_bound - 1 : high_bound]
+        candidates = [candidates[i] for i in mods_ls]
+    selected = candidates if search_condition else candidates[low_bound - 1 : high_bound]
     for index, score in enumerate(selected):
         if score.mods and any(mod.acronym == "NC" for mod in score.mods):
             score.mods = [mod for mod in score.mods if mod.acronym != "DT"]
         selected[index] = cal_score_info(is_lazer, score, source)
     if search_condition:
         selected = await filter_bp_scores(selected, search_condition)
+        selected = selected[low_bound - 1 : high_bound]
     if not selected:
         raise NetworkError("未查询到游玩记录")
     return scores, selected
@@ -249,7 +249,8 @@ async def draw_pfm(
             _team_icon_data(info),
         )
 
-    score_indices = {id(score): index for index, score in enumerate(score_ls, start=1)}
+    first_index = low_bound if project in {"relist", "prlist"} and low_bound else 1
+    score_indices = {id(score): index for index, score in enumerate(score_ls, start=first_index)}
 
     def build_play(score: UnifiedScore, cover_path, fallback_index: int) -> dict:
         osu_file = map_path / str(score.beatmap.set_id) / f"{score.beatmap.id}.osu"

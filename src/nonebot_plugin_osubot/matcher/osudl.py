@@ -1,18 +1,17 @@
-from nonebot import on_command
-from nonebot.params import CommandArg
-from nonebot.internal.adapter import Event, Message
+from nonebot.internal.adapter import Event
 from nonebot_plugin_alconna import UniMessage
 
+from .registration import CommandArgs, osu_command
 from .map_context import get_last_set_id, remember_set
 from ..api import osu_api
 from ..utils import extract_beatmap_id, extract_beatmapset_id
 from ..file import download_map
 
-osudl = on_command("osudl", aliases={"dl"}, priority=11, block=True)
+osudl = osu_command("osudl", aliases={"dl"})
 
 
 @osudl.handle()
-async def _osudl(event: Event, setid: Message = CommandArg()):
+async def _osudl(event: Event, setid: CommandArgs):
     raw_set_id = setid.extract_plain_text().strip()
     explicit_set_id = extract_beatmapset_id(raw_set_id)
     if not explicit_set_id and (linked_map_id := extract_beatmap_id(raw_set_id)):

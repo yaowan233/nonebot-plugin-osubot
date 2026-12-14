@@ -1,8 +1,8 @@
-from nonebot import on_command
 from nonebot.typing import T_State
 from nonebot.internal.adapter import Event
 from nonebot_plugin_alconna import UniMessage
 
+from .registration import osu_command
 from ..api import get_server
 from ..server import ServerFeature
 from ..utils import NGM
@@ -11,17 +11,17 @@ from ..exceptions import NetworkError
 from ..draw import draw_bp, draw_score
 from .map_context import remember_map
 
-bp = on_command("bp", priority=11, block=True)
-pfm = on_command("pfm", priority=11, block=True, aliases={"bplist", "bl"})
-tbp = on_command("tbp", priority=11, block=True, aliases={"nb", "todaybp"})
-first = on_command("first", priority=11, block=True, aliases={"firsts", "fs", "榜一", "第一名"})
+bp = osu_command("bp", aliases={"b"})
+pfm = osu_command("pfm", aliases={"bs", "bplist", "bl"})
+tbp = osu_command("tbp", aliases={"t", "nb", "todaybp"})
+first = osu_command("first", aliases={"firsts", "fs", "榜一", "第一名"})
 
 
 @bp.handle(parameterless=[split_msg()])
 async def _bp(event: Event, state: T_State):
     if "error" in state:
         await UniMessage.text(state["error"]).finish(reply_to=True)
-    if not state["range"] and state["query"]:
+    if not state["range"] and not state["target"] and state["query"]:
         state["range"] = "1-200"
     if state["range"]:
         await _pfm(state)
@@ -60,10 +60,11 @@ async def _pfm(state: T_State):
     if "error" in state:
         await UniMessage.text(state["error"]).finish(reply_to=True)
     if not state["range"]:
-        state["range"] = "1-200" if state["query"] else "1-30"
+        filtered = state["query"] or (state["command_name"] == "bs" and state["mods"])
+        state["range"] = "1-200" if filtered else "1-30"
     ls = state["range"].split("-")
     low, high = int(ls[0]), int(ls[1])
-    if not 0 < low < high <= 200:
+    if not 0 < low <= high <= 200:
         await UniMessage.text("仅支持查询bp1-200").finish(reply_to=True)
     try:
         data = await draw_bp(
@@ -90,13 +91,14 @@ async def _pfm(state: T_State):
 async def _tbp(state: T_State):
     if "error" in state:
         await UniMessage.text(state["error"]).finish(reply_to=True)
-    if state["day"] <= 0:
-        state["day"] = 1
+    days = int(state["target"] or 1)
+    if not 1 <= days <= 999:
+        await UniMessage.text("新增 BP 的天数应为 1–999，例如 /t 7").finish(reply_to=True)
     if not state["range"]:
         state["range"] = "1-200"
     ls = state["range"].split("-")
     low, high = int(ls[0]), int(ls[1])
-    if not 0 < low < high <= 200:
+    if not 0 < low <= high <= 200:
         await UniMessage.text("仅支持查询bp1-200").finish(reply_to=True)
     try:
         data = await draw_bp(
@@ -107,14 +109,14 @@ async def _tbp(state: T_State):
             state["mods"],
             low,
             high,
-            state["day"],
+            days,
             state["query"],
             state["source"],
         )
     except NetworkError as e:
         mods = f" mod:{state['mods']}" if state["mods"] else ""
         await UniMessage.text(
-            f"在查找用户：{state['username']} {NGM[state['mode']]}模式{mods} {state['day']}日内最佳成绩时 {str(e)}"
+            f"在查找用户：{state['username']} {NGM[state['mode']]}模式{mods} {days}日内最佳成绩时 {str(e)}"
         ).finish(reply_to=True)
     await UniMessage.image(raw=data).finish(reply_to=True)
 

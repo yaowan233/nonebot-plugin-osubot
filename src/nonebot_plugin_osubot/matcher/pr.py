@@ -1,29 +1,34 @@
-from nonebot import on_command
 from nonebot.params import T_State
 from nonebot.internal.adapter import Event
 from nonebot_plugin_alconna import UniMessage
 
+from .registration import osu_command
 from ..utils import NGM
+from ..mods import get_mods_list
 from .utils import split_msg
 from ..draw import draw_score
-from ..draw.bp import draw_pfm
+from ..draw.bp import draw_pfm, filter_bp_scores
 from ..api import get_user_scores
 from ..exceptions import NetworkError
 from ..beatmap_validation import SuspiciousBeatmapError
 from ..draw.score import cal_score_info
 from .map_context import remember_map
 
-recent = on_command("recent", priority=11, block=True, aliases={"re", "RE", "Re", "rE"})
-pr = on_command("pr", priority=11, block=True, aliases={"PR", "Pr", "pR"})
-recent_list = on_command("rl", priority=11, block=True, aliases={"relist", "recentlist"})
-pass_list = on_command("pl", priority=11, block=True, aliases={"prlist", "passlist"})
+recent = osu_command("recent", aliases={"r", "re", "RE", "Re", "rE"})
+pr = osu_command("pr", aliases={"p", "PR", "Pr", "pR"})
+recent_list = osu_command("rl", aliases={"rs", "relist", "recentlist"})
+pass_list = osu_command("pl", aliases={"ps", "prlist", "passlist"})
 
 
 async def _draw_recent_list(state: T_State, include_fails: bool, project: str):
     mode = NGM[state["mode"]]
+    filtered = bool(state["mods"] or state["query"])
+    maximum = 100 if state["command_name"] in {"r", "p", "rs", "ps"} else 200
+    if not state["range"]:
+        state["range"] = f"1-{maximum if filtered else 30}"
     low, high = map(int, state["range"].split("-"))
-    if not 0 < low <= high <= 200:
-        await UniMessage.text("仅支持查询最近1-200条成绩").finish(reply_to=True)
+    if not 0 < low <= high <= maximum:
+        await UniMessage.text(f"仅支持查询最近1-{maximum}条成绩").finish(reply_to=True)
     try:
         scores = await get_user_scores(
             state["user"],
@@ -32,14 +37,20 @@ async def _draw_recent_list(state: T_State, include_fails: bool, project: str):
             state["source"],
             not state["is_lazer"],
             include_fails,
-            low - 1,
-            high - low + 1,
+            0 if filtered else low - 1,
+            maximum if filtered else high - low + 1,
         )
-        if not scores:
-            raise NetworkError("未查询到游玩记录")
+        if state["mods"]:
+            scores = [scores[i] for i in get_mods_list(scores, state["mods"])]
         for score in scores:
             cal_score_info(state["is_lazer"], score, state["source"])
-        return await draw_pfm(project, state["user"], scores, scores, mode, source=state["source"])
+        if state["query"]:
+            scores = await filter_bp_scores(scores, state["query"])
+        if filtered:
+            scores = scores[low - 1 : high]
+        if not scores:
+            raise NetworkError("未查询到游玩记录")
+        return await draw_pfm(project, state["user"], scores, scores, mode, source=state["source"], low_bound=low)
     except (NetworkError, SuspiciousBeatmapError) as e:
         mods = f" mod:{state['mods']}" if state["mods"] else ""
         await UniMessage.text(
@@ -51,8 +62,6 @@ async def _draw_recent_list(state: T_State, include_fails: bool, project: str):
 async def _recent_list(state: T_State):
     if "error" in state:
         await UniMessage.text(state["error"]).finish(reply_to=True)
-    if not state["range"]:
-        state["range"] = "1-30"
     pic = await _draw_recent_list(state, include_fails=True, project="relist")
     await UniMessage.image(raw=pic).finish(reply_to=True)
 
@@ -61,69 +70,47 @@ async def _recent_list(state: T_State):
 async def _pass_list(state: T_State):
     if "error" in state:
         await UniMessage.text(state["error"]).finish(reply_to=True)
-    if not state["range"]:
-        state["range"] = "1-30"
     pic = await _draw_recent_list(state, include_fails=False, project="prlist")
     await UniMessage.image(raw=pic).finish(reply_to=True)
 
 
-@recent.handle(parameterless=[split_msg()])
-async def _recent(event: Event, state: T_State):
+async def _recent_score(event: Event, state: T_State, *, include_fails: bool):
     if "error" in state:
         await UniMessage.text(state["error"]).finish(reply_to=True)
     mode = NGM[state["mode"]]
     if state["range"]:
-        pic = await _draw_recent_list(state, include_fails=True, project="relist")
+        pic = await _draw_recent_list(state, include_fails, "relist" if include_fails else "prlist")
         await UniMessage.image(raw=pic).finish(reply_to=True)
-    if state["day"] == 0:
-        state["day"] = 1
+    index = int(state["target"] or 1)
+    maximum = 100 if state["command_name"] in {"r", "p"} else 200
+    if not 1 <= index <= maximum:
+        await UniMessage.text(f"仅支持查询最近1-{maximum}条成绩").finish(reply_to=True)
     try:
         data, map_id, set_id = await draw_score(
-            "recent",
+            "recent" if include_fails else "pr",
             state["user"],
             state["is_lazer"],
             mode,
-            [],
-            [],
+            state["mods"],
+            state["query"],
             state["source"],
-            state["day"],
+            index,
             return_context=True,
         )
     except (NetworkError, SuspiciousBeatmapError) as e:
         mods = f" mod:{state['mods']}" if state["mods"] else ""
         await UniMessage.text(
-            f"在查找用户：{state['username']} {NGM[state['mode']]}模式{mods} 最近第{state['day']}个成绩时 {str(e)}"
+            f"在查找用户：{state['username']} {mode}模式{mods} 最近第{index}个成绩时 {str(e)}"
         ).finish(reply_to=True)
     remember_map(event, map_id, set_id)
     await UniMessage.image(raw=data).finish(reply_to=True)
+
+
+@recent.handle(parameterless=[split_msg()])
+async def _recent(event: Event, state: T_State):
+    await _recent_score(event, state, include_fails=True)
 
 
 @pr.handle(parameterless=[split_msg()])
 async def _pr(event: Event, state: T_State):
-    if "error" in state:
-        await UniMessage.text(state["error"]).finish(reply_to=True)
-    mode = NGM[state["mode"]]
-    if state["range"]:
-        pic = await _draw_recent_list(state, include_fails=False, project="prlist")
-        await UniMessage.image(raw=pic).finish(reply_to=True)
-    if state["day"] == 0:
-        state["day"] = 1
-    try:
-        data, map_id, set_id = await draw_score(
-            "pr",
-            state["user"],
-            state["is_lazer"],
-            mode,
-            [],
-            [],
-            state["source"],
-            state["day"],
-            return_context=True,
-        )
-    except (NetworkError, SuspiciousBeatmapError) as e:
-        mods = f" mod:{state['mods']}" if state["mods"] else ""
-        await UniMessage.text(
-            f"在查找用户：{state['username']} {NGM[state['mode']]}模式{mods} 最近第{state['day']}个成绩时 {str(e)}"
-        ).finish(reply_to=True)
-    remember_map(event, map_id, set_id)
-    await UniMessage.image(raw=data).finish(reply_to=True)
+    await _recent_score(event, state, include_fails=False)

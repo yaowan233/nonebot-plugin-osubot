@@ -1,7 +1,7 @@
-from nonebot import on_command
 from nonebot.typing import T_State
 from nonebot_plugin_alconna import UniMessage
 
+from .registration import osu_command
 from ..utils import NGM
 from .utils import split_msg
 from ..api import get_server, get_user_scores
@@ -10,7 +10,7 @@ from ..server import ServerFeature
 from ..draw.score import cal_score_info
 from ..draw.echarts import build_bpa_data, draw_bpa_plot
 
-bp_analyze = on_command("bpa", aliases={"bp分析"}, priority=11, block=True)
+bp_analyze = osu_command("bpa", aliases={"ba", "bp分析"})
 
 
 @bp_analyze.handle(parameterless=[split_msg()])

@@ -9,7 +9,7 @@ license = {text = "AGPL-3.0"}
 dependencies = [
     "nonebot2>=2.3.0",
     "pydantic>=1.10.0,<3.0.0,!=2.5.0,!=2.5.1",
-    "nonebot-plugin-alconna>=0.46.4",
+    "nonebot-plugin-alconna>=0.62.1",
     "nonebot-plugin-session~=0.3",
     "pillow>=9.2.0",
     "expiringdict>=1.2.2",

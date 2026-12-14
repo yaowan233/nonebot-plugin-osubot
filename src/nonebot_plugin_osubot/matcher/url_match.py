@@ -1,14 +1,20 @@
-from nonebot import on_regex
+from nonebot.rule import regex
 from nonebot.params import RegexGroup
 from nonebot.internal.adapter import Event
 from nonebot_plugin_alconna import UniMessage
 
+from .registration import osu_event
 from .map_context import remember_map_and_set, remember_set
 from ..api import osu_api
 from ..beatmap_validation import SuspiciousBeatmapError
 from ..draw import draw_bmap_info, draw_map_info
 
-url_match = on_regex(r"https?://osu\.ppy\.sh/(?:(?:beatmapsets/(\d+)(?:#[^/\s]+/(\d+))?)|(?:(?:b|beatmaps)/(\d+)))")
+url_match = osu_event(
+    "beatmap_url",
+    "message",
+    regex(r"https?://osu\.ppy\.sh/(?:(?:beatmapsets/(\d+)(?:#[^/\s]+/(\d+))?)|(?:(?:b|beatmaps)/(\d+)))"),
+    priority=1,
+)
 url = "https://catboy.best/d/"
 url_1 = "https://osu.direct/api/d/"
 url_2 = "https://txy1.sayobot.cn/beatmaps/download/novideo/"

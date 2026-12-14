@@ -23,7 +23,6 @@ from ..file import map_path, ensure_osu_file, user_cache_path, team_cache_path, 
 from .utils import (
     calc_songlen,
     open_user_icon,
-    filter_scores_with_regex,
 )
 from .score_svg import render_score_svg
 
@@ -63,46 +62,36 @@ async def draw_score(
     return_context: bool = False,
     return_score: bool = False,
 ) -> BytesIO | tuple[BytesIO, int, int] | tuple[BytesIO, UnifiedScore]:
-    task1 = asyncio.create_task(get_user_info_data(uid, mode, source))
-    if project == "bp":
+    if project not in {"bp", "recent", "pr"}:
+        raise ValueError(f"Unknown score project: {project}")
+    scope = "best" if project == "bp" else "recent"
+    pool_size = 200 if project == "bp" else 100
+    info_task = asyncio.create_task(get_user_info_data(uid, mode, source))
+    try:
         scores = await get_user_scores(
             uid,
             mode,
-            "best",
+            scope,
             source=source,
             legacy_only=not is_lazer,
-            limit=200 if mods else best,
+            include_failed=project != "pr",
+            limit=max(pool_size, best) if mods or search_condition else best,
         )
-
-    else:
-        if project == "pr":
-            scores = await get_user_scores(
-                uid,
-                mode,
-                "recent",
-                source=source,
-                legacy_only=not is_lazer,
-                include_failed=False,
-                limit=best,
-            )
-        else:
-            scores = await get_user_scores(uid, mode, "recent", source=source, legacy_only=not is_lazer, limit=best)
-    if not scores:
-        raise NetworkError("未查询到游玩记录")
-    if project in ("recent", "pr"):
-        if len(scores) < best:
-            raise NetworkError("未查询到游玩记录")
-        score = scores[best - 1]
-    elif project == "bp":
+        if mods:
+            scores = [scores[i] for i in get_mods_list(scores, mods)]
         if search_condition:
-            scores = filter_scores_with_regex(scores, search_condition)
-        mods_ls = get_mods_list(scores, mods)
-        if len(mods_ls) < best:
+            from .bp import filter_bp_scores
+
+            for score in scores:
+                cal_score_info(is_lazer, score, source)
+            scores = await filter_bp_scores(scores, search_condition)
+        if not 1 <= best <= len(scores):
             raise NetworkError("未查询到游玩记录")
-        score = scores[mods_ls[best - 1]]
-    else:
-        raise Exception("Project Error")
-    image, score = await draw_selected_score(score, uid, is_lazer, mode, source, task1)
+        image, score = await draw_selected_score(scores[best - 1], uid, is_lazer, mode, source, info_task)
+    finally:
+        if not info_task.done():
+            info_task.cancel()
+        await asyncio.gather(info_task, return_exceptions=True)
     if return_context:
         return image, score.beatmap.id, score.beatmap.set_id
     if return_score:

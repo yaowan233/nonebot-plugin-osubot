@@ -77,7 +77,9 @@ async def test_recent_commands_reply_for_suspicious_maps(monkeypatch, entry, lis
     state = {
         "mode": "3",
         "range": "1-2" if list_mode else "",
-        "day": 1,
+        "target": None,
+        "command_name": {"_recent": "r", "_pr": "p", "_recent_list": "rs", "_pass_list": "ps"}[entry],
+        "query": [],
         "user": 123,
         "is_lazer": True,
         "source": "osu",

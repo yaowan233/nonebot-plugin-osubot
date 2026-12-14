@@ -6,6 +6,8 @@ from pytest_asyncio import is_async_test
 from nonebot.adapters.onebot.v11 import Adapter as OnebotV11Adapter
 
 os.environ["ENVIRONMENT"] = "test"
+# Fake OneBot events reuse message_id=1 for predictable reply segments.
+os.environ["ALCONNA_CACHE_MESSAGE"] = "false"
 
 
 def pytest_collection_modifyitems(items: list[pytest.Item]):

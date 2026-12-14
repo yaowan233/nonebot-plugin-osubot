@@ -1,10 +1,10 @@
-from nonebot import on_command
 from nonebot.typing import T_State
 from nonebot_plugin_alconna import UniMessage
 
+from .registration import osu_command
 from .utils import split_msg
 
-mu = on_command("mu", priority=11, block=True)
+mu = osu_command("mu")
 
 
 @mu.handle(parameterless=[split_msg()])

@@ -18,11 +18,28 @@ UTILS_MODULE = "nonebot_plugin_osubot.matcher.utils"
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("command", "matcher_name", "include_fails", "project"),
-    [("/rl", "recent_list", True, "relist"), ("/pl", "pass_list", False, "prlist")],
+    ("command", "matcher_name", "include_fails", "project", "offset", "limit", "first_index", "selected"),
+    [
+        ("/rl", "recent_list", True, "relist", 0, 30, 1, [1, 2, 3, 4, 5, 6]),
+        ("/pl", "pass_list", False, "prlist", 0, 30, 1, [1, 2, 3, 4, 5, 6]),
+        ("/rs", "recent_list", True, "relist", 0, 20, 1, [1, 2, 3, 4, 5, 6]),
+        ("/ps", "pass_list", False, "prlist", 0, 20, 1, [1, 2, 3, 4, 5, 6]),
+        ("/rs 5", "recent_list", True, "relist", 0, 5, 1, [1, 2, 3, 4, 5]),
+        ("/ps #5", "pass_list", False, "prlist", 0, 5, 1, [1, 2, 3, 4, 5]),
+        ("/rs #3-5", "recent_list", True, "relist", 2, 3, 3, [3, 4, 5]),
+        ("/rs #2-3 +HD", "recent_list", True, "relist", 0, 100, 2, [4, 6]),
+    ],
 )
-async def test_score_list_defaults_to_top_30(
-    app: App, command: str, matcher_name: str, include_fails: bool, project: str
+async def test_score_list_requests_selected_window(
+    app: App,
+    command: str,
+    matcher_name: str,
+    include_fails: bool,
+    project: str,
+    offset: int,
+    limit: int,
+    first_index: int,
+    selected: list[int],
 ):
     import nonebot
 
@@ -30,12 +47,14 @@ async def test_score_list_defaults_to_top_30(
     matcher = getattr(pr_module, matcher_name)
     session = make_mock_session()
     session.scalar.return_value = make_mock_user()
-    score = SimpleNamespace()
+    scores = [SimpleNamespace(id=i, mods=[SimpleNamespace(acronym="HD")] if i % 2 == 0 else []) for i in range(1, 7)]
     event = fake_group_message_event_v11(message=Message(command))
 
     with patch_session(UTILS_MODULE, session):
         with (
-            patch(f"{PR_MODULE}.get_user_scores", new=AsyncMock(return_value=[score])) as get_scores,
+            patch(
+                f"{PR_MODULE}.get_user_scores", new_callable=AsyncMock, return_value=scores[offset : offset + limit]
+            ) as get_scores,
             patch(f"{PR_MODULE}.cal_score_info"),
             patch(f"{PR_MODULE}.draw_pfm", new=AsyncMock(return_value=b"LIST")) as draw_list,
         ):
@@ -55,8 +74,10 @@ async def test_score_list_defaults_to_top_30(
                 )
                 ctx.should_finished()
 
-    assert get_scores.call_args.args[5:] == (include_fails, 0, 30)
+    assert get_scores.call_args.args[5:] == (include_fails, offset, limit)
     assert draw_list.call_args.args[0] == project
+    assert draw_list.call_args.kwargs["low_bound"] == first_index
+    assert [score.id for score in draw_list.call_args.args[3]] == selected
 
 
 @pytest.mark.asyncio

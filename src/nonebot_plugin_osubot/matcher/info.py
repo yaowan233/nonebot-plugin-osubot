@@ -1,13 +1,13 @@
-from nonebot import on_command
 from nonebot.typing import T_State
 from nonebot_plugin_alconna import UniMessage
 
+from .registration import osu_command
 from ..utils import NGM
 from ..draw import draw_info
 from .utils import split_msg
 from ..exceptions import NetworkError
 
-info = on_command("info", priority=11, block=True, aliases={"Info", "INFO"})
+info = osu_command("info", aliases={"i", "Info", "INFO"})
 
 
 @info.handle(parameterless=[split_msg()])
