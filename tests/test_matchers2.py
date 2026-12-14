@@ -187,13 +187,15 @@ async def test_osu_map_success(app: App):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("command", ["map", "m"])
+@pytest.mark.parametrize(
+    "command", ["/map 12345 :mania +HDHR", "/m 12345 :mania +HDHR", "/map：mania 12345 +HDHR", "/m+HDHR 12345 :mania"]
+)
 async def test_osu_map_passes_explicit_convert_mode_and_mods(app: App, command: str):
     from nonebot_plugin_osubot.matcher.map import osu_map
 
     session = make_mock_session()
     session.scalar.return_value = make_mock_user(osu_id=114514, osu_mode=0)
-    event = fake_group_message_event_v11(message=Message(f"/{command} 12345 :mania +HDHR"))
+    event = fake_group_message_event_v11(message=Message(command))
 
     with patch_session(UTILS_MODULE, session):
         with patch(f"{MAP_MODULE}.draw_map_info", new=AsyncMock(return_value=FAKE_MAP_IMG)) as draw:
@@ -391,7 +393,7 @@ async def test_bp_out_of_range(app: App):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("command", "index"), [("/bp 1", 1), ("/b #5", 5)])
+@pytest.mark.parametrize(("command", "index"), [("/bp 1", 1), ("/b #5", 5), ("/bp5", 5), ("/b#2", 2)])
 async def test_bp_success(app: App, command, index):
     """/bp 1 成功 → 发送图片"""
     try:

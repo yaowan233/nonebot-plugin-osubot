@@ -27,13 +27,20 @@ async def _first_word(event: Event) -> str:
     message = event.get_message()
     if not message or not message[0].is_text():
         return ""
-    text = message[:1].extract_plain_text().lstrip()
-    words = text.split(maxsplit=1)
-    # The separating space may be in the next text segment. An adjacent mention is not a space.
-    if len(message) > 1 and words and text == words[0]:
-        if not message[1:2].extract_plain_text()[:1].isspace():
-            return ""
-    return words[0] if words else ""
+    end = 1
+    while end < len(message) and message[end].is_text():
+        end += 1
+    text = message[:end].extract_plain_text().lstrip()
+    prefixes = get_driver().config.command_start
+    prefix = max((p for p in prefixes if text.startswith(p)), key=len, default=None)
+    if prefix is None:
+        return ""
+    # Keep the whole name (including Chinese aliases) so /bp never steals /bpa or /bp分析.
+    for pos in range(len(prefix), len(text)):
+        if not text[pos].isalpha():
+            return text[:pos]
+    # A mention directly after the name still needs a separating space.
+    return text if end == len(message) else ""
 
 
 FirstWord = Annotated[str, Depends(_first_word)]
@@ -64,7 +71,7 @@ def osu_command(
 
     args = Args["arguments?", AllParam] if takes_args else Args()
     matcher = on_alconna(
-        Alconna(name, args, namespace="osubot", separators=" \t\r\n\u3000"),
+        Alconna(name, args, namespace="osubot", separators=" \t\r\n\u3000", meta=CommandMeta(compact=takes_args)),
         aliases=aliases,
         rule=Rule(literal_head),
         after_rule=rule,
