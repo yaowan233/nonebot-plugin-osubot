@@ -21,6 +21,7 @@ from .bp_svg import COVER_SIZE, render_bp_svg
 from .info import _profile_background
 from .score import _player_avatar_data_uri, _team_icon_data, cal_score_info, draw_selected_score
 from .svg_render import thumbnail_data_uri
+from .utils import gather_or_cancel
 from ..score_filters import filter_scores_with_regex, field_name
 
 
@@ -34,8 +35,8 @@ def _has_star_rating_mod(score: UnifiedScore) -> bool:
     return any(mod.acronym.upper() in _STAR_RATING_MODS for mod in score.mods)
 
 
-def _requires_osu_file(score: UnifiedScore) -> bool:
-    return score.pp is None or _has_star_rating_mod(score)
+def _requires_osu_file(score: UnifiedScore, fields=("stars", "pp")) -> bool:
+    return ("pp" in fields and score.pp is None) or ("stars" in fields and _has_star_rating_mod(score))
 
 
 def _calculated_pp(score: UnifiedScore, osu_file, source: str) -> float:
@@ -229,39 +230,46 @@ def _modded_view(score: UnifiedScore, stars: dict[int, float]) -> UnifiedScore:
     return view
 
 
-async def _calculated_fields(scores, fields, source):
-    """Fetch each required .osu only once. Keep API values when calculation is unavailable."""
+async def _calculated_fields(scores, fields, source, *, for_list=False):
+    """Validate each revision once and calculate its plays as soon as that file is ready."""
     stars = {}
+    pp = {}
     pending = {}
     for score in scores:
-        if score.beatmap and (
-            ("stars" in fields and _has_star_rating_mod(score)) or ("pp" in fields and score.pp is None)
-        ):
-            pending.setdefault(score.beatmap.id, []).append(score)
-    semaphore = asyncio.Semaphore(4)
+        beatmap = score.beatmap
+        if beatmap and _requires_osu_file(score, fields):
+            pending.setdefault((beatmap.set_id, beatmap.id, beatmap.checksum), []).append(score)
 
-    async def calculate(rows):
-        beatmap = rows[0].beatmap
-        async with semaphore:
-            try:
-                path = await ensure_osu_file(beatmap.set_id, beatmap.id, beatmap.checksum)
-            except Exception as exc:
-                logger.debug(f"无法读取筛选所需的谱面 {beatmap.id}: {exc}")
-                return
-            for row in rows:
-                if "stars" in fields and _has_star_rating_mod(row):
-                    try:
-                        stars[id(row)] = await asyncio.to_thread(cal_stars, row, str(path), source)
-                    except Exception as exc:
-                        logger.debug(f"无法计算筛选星数 {beatmap.id}: {exc}")
-                if "pp" in fields and row.pp is None:
-                    try:
-                        row.pp = await asyncio.to_thread(_calculated_pp, row, path, source)
-                    except Exception as exc:
-                        logger.debug(f"无法计算筛选 PP {beatmap.id}: {exc}")
+    async def calculate(key, rows):
+        path = await ensure_osu_file(*key)
+        for row in rows:
+            if "stars" in fields and _has_star_rating_mod(row):
+                try:
+                    stars[id(row)] = await asyncio.to_thread(cal_stars, row, str(path), source)
+                except Exception as exc:
+                    logger.debug(f"无法计算星数 {row.beatmap.id}: {exc}")
+            if "pp" in fields and row.pp is None:
+                try:
+                    pp[id(row)] = await asyncio.to_thread(_calculated_pp, row, path, source)
+                except Exception as exc:
+                    logger.debug(f"无法计算 PP {row.beatmap.id}: {exc}")
 
-    await asyncio.gather(*(calculate(rows) for rows in pending.values()))
-    return stars
+    if for_list:
+        # ensure_osu_file shares the global download limit. Don't hold a slot during CPU work.
+        tasks = [calculate(key, rows) for key, rows in pending.items()]
+        await _gather_optional_assets(tasks, batch_size=5, label="谱面文件")
+    else:
+        semaphore = asyncio.Semaphore(4)
+
+        async def filter_map(key, rows):
+            async with semaphore:
+                try:
+                    await calculate(key, rows)
+                except Exception as exc:
+                    logger.debug(f"无法读取筛选所需的谱面 {key[1]}: {exc}")
+
+        await asyncio.gather(*(filter_map(key, rows) for key, rows in pending.items()))
+    return stars, pp
 
 
 async def filter_bp_scores(scores: list[UnifiedScore], conditions: list, source: str = "osu") -> list[UnifiedScore]:
@@ -284,7 +292,10 @@ async def filter_bp_scores(scores: list[UnifiedScore], conditions: list, source:
         await _ensure_score_metadata(selected, required)
         selected = filter_scores_with_regex(selected, predicates(delayed))
     if selected and (calculated or fields.intersection(_MOD_FIELDS)):
-        stars = await _calculated_fields(selected, calculated, source) if calculated else {}
+        stars, pp = await _calculated_fields(selected, calculated, source) if calculated else ({}, {})
+        for row in selected:
+            if id(row) in pp:
+                row.pp = pp[id(row)]
         views = [_modded_view(row, stars) for row in selected]
         matched = {id(row) for row in filter_scores_with_regex(views, predicates(calculated | _MOD_FIELDS))}
         selected = [row for row, view in zip(selected, views) if id(view) in matched]
@@ -358,50 +369,35 @@ async def draw_pfm(
     if not score_ls_filtered:
         raise NetworkError("未查询到游玩记录")
     cover_paths = [map_path / str(score.beatmap.set_id) / "cover.jpg" for score in score_ls_filtered]
+    missing_covers = {
+        path: score.beatmap.set_id for path, score in zip(cover_paths, score_ls_filtered) if not path.exists()
+    }
     cover_tasks = [
-        get_pfm_img(
-            f"https://assets.ppy.sh/beatmaps/{score.beatmap.set_id}/covers/cover.jpg",
-            cover_path,
+        get_pfm_img(f"https://assets.ppy.sh/beatmaps/{set_id}/covers/cover.jpg", path)
+        for path, set_id in missing_covers.items()
+    ]
+
+    async def player_assets(user):
+        if user is None:
+            user = await get_user_info_data(uid, mode, source, use_score_cache=True)
+        avatar, team, banner = await gather_or_cancel(
+            _player_avatar_data_uri(user, source), _team_icon_data(user), _banner(user, source)
         )
-        for score, cover_path in zip(score_ls_filtered, cover_paths)
-        if not cover_path.exists()
-    ]
-    osu_tasks = [
-        ensure_osu_file(score.beatmap.set_id, score.beatmap.id, score.beatmap.checksum)
-        for score in score_ls_filtered
-        if _requires_osu_file(score)
-    ]
-    resources = [
+        return user, avatar, team, banner
+
+    player, (calculated_stars, calculated_pp), _ = await gather_or_cancel(
+        player_assets(info),
+        _calculated_fields(score_ls_filtered, {"stars", "pp"}, source, for_list=True),
         _gather_optional_assets(cover_tasks, batch_size=10, label="封面"),
-        _gather_optional_assets(osu_tasks, batch_size=5, label="谱面文件"),
-    ]
-    if info is None:
-        info, *_ = await asyncio.gather(get_user_info_data(uid, mode, source, use_score_cache=True), *resources)
-        resources = []
-    avatar_data, team_data, banner, *_ = await asyncio.gather(
-        _player_avatar_data_uri(info, source),
-        _team_icon_data(info),
-        _banner(info, source),
-        *resources,
     )
+    info, avatar_data, team_data, banner = player
 
     first_index = low_bound if project in {"relist", "prlist"} and low_bound else 1
     score_indices = {id(score): index for index, score in enumerate(score_ls, start=first_index)}
 
     def build_play(score: UnifiedScore, cover_path, fallback_index: int) -> dict:
-        osu_file = map_path / str(score.beatmap.set_id) / f"{score.beatmap.id}.osu"
-        stars = score.beatmap.stars
-        pp = score.pp
-        if osu_file.exists() and _has_star_rating_mod(score):
-            try:
-                stars = cal_stars(score, str(osu_file.absolute()), source)
-            except Exception:
-                pass
-        if pp is None and osu_file.exists():
-            try:
-                pp = _calculated_pp(score, osu_file, source)
-            except Exception:
-                pass
+        stars = calculated_stars.get(id(score), score.beatmap.stars)
+        pp = calculated_pp.get(id(score), score.pp)
         speed_changes = get_speed_change_labels(score.mods)
         mods = [mod.acronym for mod in score.mods]
         if "NC" in mods and "DT" in mods:

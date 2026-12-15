@@ -180,3 +180,33 @@ async def test_repeated_403_stops_redundant_mirror_probes_temporarily(after_none
     now += 61
     assert (await racer.request([f"{denied}/5", good])).status_code == 200
     assert f"{denied}/5" in calls
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("retry", "seconds"), [("12", 12), ("", 60), ("invalid", 60)])
+async def test_rate_limited_mirror_stays_paused_across_map_downloads(after_nonebot_init, retry, seconds):
+    from nonebot_plugin_osubot.network.first_response import MirrorRacer
+
+    now = 100.0
+    calls = []
+    limited = "https://busy.example"
+    good = "https://other.example/2"
+
+    class FakeClient:
+        async def get(self, url, *, timeout):
+            calls.append(url)
+            if len(calls) == 1:
+                return httpx.Response(429, headers={"Retry-After": retry})
+            return _response(200, url)
+
+    async def client():
+        return FakeClient()
+
+    racer = MirrorRacer(client, clock=lambda: now)
+    assert await racer.request([f"{limited}/1"]) is None
+    now += seconds - 1
+    assert await racer.request([f"{limited}/2"]) is None
+    assert (await racer.request([f"{limited}/2", good])).request.url == good
+    assert calls == [f"{limited}/1", good]
+    now += 1
+    assert (await racer.request([f"{limited}/3"])).status_code == 200

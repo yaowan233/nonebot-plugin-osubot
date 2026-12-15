@@ -410,3 +410,18 @@ def test_repeated_card_rasterizes_identical_shapes_once_but_repaints_live_text(m
     assert different != images[-1]
     render(19, "#af2342", width=174)
     assert rasterize.call_count == 3
+
+
+@pytest.mark.parametrize(("size", "calls"), [(2_329_132, 1), (3 * 1024**2, 1), (3 * 1024**2 + 1, 2)])
+def test_default_bp_list_fits_geometry_cache_but_oversized_layers_do_not(monkeypatch, size, calls):
+    from unittest.mock import Mock
+    from nonebot_plugin_osubot.draw import svg_render
+
+    # The 30-card BP sample produces a 2,329,132-byte transparent PNG.
+    layer = bytes(size)
+    rasterize = Mock(return_value=layer)
+    monkeypatch.setattr(svg_render, "_geometry_cache", {})
+    monkeypatch.setattr(svg_render, "svg_to_bytes", rasterize)
+    for _ in range(2):
+        assert svg_render._rasterize_geometry("<svg/>", 1500, 3000, "optimizeQuality") is layer
+    assert rasterize.call_count == calls

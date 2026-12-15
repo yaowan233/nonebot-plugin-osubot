@@ -164,7 +164,7 @@ async def test_bp_list_keeps_official_api_pp_while_calculating_modded_stars(tmp_
         patch.object(bp, "map_path", tmp_path),
         patch.object(bp, "get_user_info_data", new=AsyncMock(return_value=info)),
         patch.object(bp, "get_pfm_img", new=AsyncMock()),
-        patch.object(bp, "ensure_osu_file", new=AsyncMock()),
+        patch.object(bp, "ensure_osu_file", new=AsyncMock(return_value=osu_file)),
         patch.object(bp, "_player_avatar_data_uri", new=AsyncMock(return_value=None)),
         patch.object(bp, "_team_icon_data", new=AsyncMock(return_value=None)),
         patch.object(bp, "cal_stars", return_value=8.76),
@@ -309,7 +309,7 @@ async def test_first_place_list_uses_distinct_heading(tmp_path):
     with (
         patch.object(bp, "map_path", tmp_path),
         patch.object(bp, "get_pfm_img", new=AsyncMock()),
-        patch.object(bp, "ensure_osu_file", new=AsyncMock()),
+        patch.object(bp, "ensure_osu_file", new=AsyncMock(return_value=osu_file)),
         patch.object(bp, "_player_avatar_data_uri", new=AsyncMock(return_value=None)),
         patch.object(bp, "_team_icon_data", new=AsyncMock(return_value=None)),
         patch.object(bp, "cal_stars", return_value=5.0),
@@ -455,3 +455,59 @@ async def test_optional_file_wait_does_not_block_the_whole_list(monkeypatch):
     monkeypatch.setattr(bp, "_LIST_ASSET_TIMEOUT", 0.01, raising=False)
     await asyncio.wait_for(bp._gather_optional_assets([slow()], batch_size=5, label="谱面文件"), 1)
     assert stopped.is_set()
+
+
+@pytest.mark.asyncio
+async def test_list_calculates_each_ready_map_once_per_play_while_others_download(tmp_path, monkeypatch):
+    from test_bp_filters import make_score
+    from nonebot_plugin_osubot.draw import bp
+    from nonebot_plugin_osubot.schema.score import Mod
+
+    rows = [make_score(mods=[Mod(acronym=m)]) for m in ("DT", "HR", "EZ")]
+    rows[1].pp = None
+    for row in rows:
+        row.beatmap.checksum = "current"
+    rows[-1].beatmap.id = 124
+    started = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    downloads = []
+
+    async def ensure(sid, bid, checksum):
+        downloads.append((sid, bid, checksum))
+        if bid == 124:
+            await started.wait()
+        path = tmp_path / str(sid) / f"{bid}.osu"
+        path.parent.mkdir(exist_ok=True)
+        path.touch()
+        return path
+
+    def stars(row, path, source):
+        if row.beatmap.id == 123:
+            loop.call_soon_threadsafe(started.set)
+        return {"DT": 8.5, "HR": 7.9, "EZ": 5.1}[row.mods[0].acronym]
+
+    cover = AsyncMock()
+
+    def pp(*args):
+        return SimpleNamespace(pp=123.45)
+
+    render = AsyncMock(return_value=BytesIO(b"list"))
+    info = SimpleNamespace(id=1, username="x", country_code="CN", support_level=0, team=None, statistics=None)
+    monkeypatch.setattr(bp, "map_path", tmp_path)
+    monkeypatch.setattr(bp, "get_pfm_img", cover)
+    monkeypatch.setattr(bp, "ensure_osu_file", ensure)
+    monkeypatch.setattr(bp, "_player_avatar_data_uri", AsyncMock(return_value=None))
+    monkeypatch.setattr(bp, "_team_icon_data", AsyncMock(return_value=None))
+    monkeypatch.setattr(bp, "_banner", AsyncMock(return_value=None))
+    monkeypatch.setattr(bp, "cal_stars", stars)
+    monkeypatch.setattr(bp, "cal_pp", pp)
+    monkeypatch.setattr(bp, "render_bp_svg", render)
+    monkeypatch.setattr(bp, "_LIST_ASSET_TIMEOUT", 0.5)
+    await bp.draw_pfm("bp", 1, rows, rows, "osu", "osu", 1, 3, info=info)
+    plays = render.await_args.args[0]["plays"]
+    assert [p["stars"] for p in plays] == [8.5, 7.9, 5.1]
+    assert [p["pp"] for p in plays] == [321.5, 123.45, 321.5]
+    assert [p["index"] for p in plays] == [1, 2, 3]
+    assert rows[1].pp is None
+    assert sorted(downloads) == [(456, 123, "current"), (456, 124, "current")]
+    cover.assert_awaited_once()

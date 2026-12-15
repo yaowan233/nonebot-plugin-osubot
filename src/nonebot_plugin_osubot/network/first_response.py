@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections import deque
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from time import monotonic
@@ -9,6 +10,7 @@ from urllib.parse import urlsplit
 import httpx
 from nonebot.log import logger
 
+from .auto_retry import RetryPolicy
 from .manager import network_manager
 
 
@@ -18,6 +20,7 @@ class _MirrorHealth:
     latency: float | None = None
     forbidden_count: int = 0
     skip_until: float = 0.0
+    rate_limited_until: float = 0.0
 
     def record(self, *, success: bool, latency: float) -> None:
         # Exponential moving averages favour recent observations without
@@ -56,14 +59,18 @@ class MirrorRacer:
         client = await self._client_provider()
         active, deferred = self._ordered_urls(urls)
         # Deferred mirrors are last-resort fallbacks, never parallel probes.
-        remaining = iter(active + deferred)
+        remaining = deque(active + deferred)
         tasks: set[asyncio.Task[_FetchResult]] = set()
         all_tasks: list[asyncio.Task[_FetchResult]] = []
 
         def start_next() -> bool:
-            try:
-                url = next(remaining)
-            except StopIteration:
+            # A concurrent list request may have received a 429 since we ranked these mirrors.
+            while remaining and (not tasks or len(remaining) > len(deferred)):
+                url = remaining.popleft()
+                health = self._health.get(self._origin(url))
+                if health is None or health.rate_limited_until <= self._clock():
+                    break
+            else:
                 return False
             task = asyncio.create_task(
                 self._fetch(client, url, timeout),
@@ -78,7 +85,7 @@ class MirrorRacer:
             while tasks:
                 done, pending = await asyncio.wait(
                     tasks,
-                    timeout=self._hedge_delay if len(all_tasks) < len(active) else None,
+                    timeout=self._hedge_delay if len(remaining) > len(deferred) else None,
                     return_when=asyncio.FIRST_COMPLETED,
                 )
                 tasks = set(pending)
@@ -89,9 +96,7 @@ class MirrorRacer:
 
                 for task in done:
                     result = task.result()
-                    success = result.response is not None and result.response.status_code == 200
-                    self._record(result, success=success)
-                    if success:
+                    if result.response is not None and result.response.status_code == 200:
                         return result.response
 
                 # Do not wait for the hedge delay when every active mirror has
@@ -115,7 +120,10 @@ class MirrorRacer:
         except httpx.HTTPError as error:
             logger.debug(f"镜像请求失败: {url} ({error})")
             response = None
-        return _FetchResult(url=url, response=response, latency=max(0.0, self._clock() - started_at))
+        result = _FetchResult(url=url, response=response, latency=max(0.0, self._clock() - started_at))
+        # Record denials even if a different mirror wins the race in the same loop iteration.
+        self._record(result, success=response is not None and response.status_code == 200)
+        return result
 
     def _ordered_urls(self, urls: Sequence[str]) -> tuple[list[str], list[str]]:
         now = self._clock()
@@ -137,6 +145,11 @@ class MirrorRacer:
     def _record(self, result: _FetchResult, *, success: bool) -> None:
         health = self._health.setdefault(self._origin(result.url), _MirrorHealth())
         health.record(success=success, latency=result.latency)
+        if result.response is not None and result.response.status_code == 429:
+            delay = RetryPolicy.parse_retry_after(result.response.headers.get("Retry-After", ""))
+            resume_at = self._clock() + (60 if delay is None else delay)
+            health.rate_limited_until = max(health.rate_limited_until, resume_at)
+            return
         # One forbidden file can be map-specific. Repeated denials make speculative requests wasteful.
         if result.response is not None and result.response.status_code == 403:
             health.forbidden_count += 1

@@ -183,6 +183,8 @@ def thumbnail_data_uri(
 
 # Cache only the lossless geometry layer, never the final text, background or JPEG.
 # Keying by the entire serialized geometry also covers inline artwork and graph changes.
+# A typical 30-play BP list occupies ~2.3 MiB. Cap the 12 cached layers at 36 MiB in total.
+_MAX_GEOMETRY_BYTES = 3 * 1024 * 1024
 _geometry_cache = ExpiringDict(max_len=12, max_age_seconds=120)
 
 
@@ -198,7 +200,7 @@ def _rasterize_geometry(svg: str, width: int, height: int, image_rendering: str)
         skip_system_fonts=True,
         image_rendering=image_rendering,
     )
-    if len(png) <= 2 * 1024 * 1024:
+    if len(png) <= _MAX_GEOMETRY_BYTES:
         _geometry_cache[key] = png
     return png
 
