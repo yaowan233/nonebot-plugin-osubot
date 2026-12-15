@@ -27,6 +27,7 @@ from .map_render import (
     beatmap_background_data_uri,
 )
 from .map_svg import difficulty_window, render_map_svg
+from .utils import gather_or_cancel
 
 
 OBJECT_LABELS = {
@@ -239,6 +240,13 @@ async def _resolve_difficulties(
     return difficulties
 
 
+def _calculate_map(path: Path, mode: int, mods: list[str]):
+    original = _ruleset_map(path, mode, [])
+    current = _ruleset_map(path, mode, mods) if mods else original
+    performance, components = _performance_payload(path, mode, mods)
+    return original, current, performance, components
+
+
 async def draw_map_info(
     mapid: int,
     mods: list[str],
@@ -254,19 +262,29 @@ async def draw_map_info(
 
     mod_names = [name.upper() for name in mods if name.upper() != "NM"]
     mode = int(normalize_map_mode(target_mode, api_map.mode_int)) if target_mode is not None else api_map.mode_int
-    beatmapset_task = asyncio.create_task(get_beatmapsets_info(api_map.beatmapset_id))
-    try:
-        osu_file = await ensure_osu_file(api_map.beatmapset_id, mapid, api_map.checksum)
-    except Exception:
-        beatmapset_task.cancel()
-        raise
-    try:
-        full_beatmapset = await beatmapset_task
-    except Exception:
-        full_beatmapset = None
 
-    original_ruleset = await asyncio.to_thread(_ruleset_map, osu_file, mode, [])
-    current_ruleset = await asyncio.to_thread(_ruleset_map, osu_file, mode, mod_names)
+    async def load_set():
+        try:
+            return await get_beatmapsets_info(api_map.beatmapset_id)
+        except Exception:
+            return None
+
+    async def prepare_map():
+        path = await ensure_osu_file(api_map.beatmapset_id, mapid, api_map.checksum)
+        calculation, cover = await gather_or_cancel(
+            asyncio.to_thread(_calculate_map, path, mode, mod_names),
+            beatmap_background_data_uri(
+                api_map.id,
+                api_map.beatmapset_id,
+                f"https://assets.ppy.sh/beatmaps/{api_map.beatmapset_id}/covers/cover@2x.jpg",
+            ),
+        )
+        return path, calculation, cover
+
+    full_beatmapset, avatar, prepared = await gather_or_cancel(
+        load_set(), cached_avatar_data_uri(beatmapset.user_id), prepare_map()
+    )
+    osu_file, (original_ruleset, current_ruleset, performance, pp_components), cover = prepared
     original = _apply_ruleset_metadata(api_map.model_copy(deep=True), original_ruleset, mode, [])
     current = _apply_ruleset_metadata(
         api_map.model_copy(deep=True),
@@ -276,7 +294,6 @@ async def draw_map_info(
     )
     current = with_mods(current, None, [Mod(acronym=name) for name in mod_names])
 
-    performance, pp_components = await asyncio.to_thread(_performance_payload, osu_file, mode, mod_names)
     raw_set = raw_map.get("beatmapset") or {}
     rating, rating_votes, rating_distribution = _rating_payload(raw_set)
     failtimes = raw_map.get("failtimes") or {}
@@ -285,28 +302,15 @@ async def draw_map_info(
     # The stored creator credit can predate a rename. Use the same account name as the difficulty tabs.
     mapper_names = _related_user_names(set_details)
     mapper_names.update({owner.id: owner.username for owner in owners if owner.username})
-    resource_tasks = [
-        beatmap_background_data_uri(
-            original.id,
-            original.beatmapset_id,
-            f"https://assets.ppy.sh/beatmaps/{original.beatmapset_id}/covers/cover@2x.jpg",
-        ),
-        cached_avatar_data_uri(beatmapset.user_id),
-        _resolve_difficulties(api_map, set_details, performance, mod_names, target_mode),
-    ]
-    if scenario is not None:
-        resource_tasks.append(
-            asyncio.to_thread(
-                calculate_performance_report,
-                osu_file,
-                mode,
-                mod_names,
-                scenario,
-            )
+    difficulties_task = _resolve_difficulties(api_map, set_details, performance, mod_names, target_mode)
+    scenario_report = None
+    if scenario is None:
+        difficulties = await difficulties_task
+    else:
+        difficulties, scenario_report = await gather_or_cancel(
+            difficulties_task,
+            asyncio.to_thread(calculate_performance_report, osu_file, mode, mod_names, scenario),
         )
-    resources = await asyncio.gather(*resource_tasks)
-    cover, avatar, difficulties = resources[:3]
-    scenario_report = resources[3] if scenario is not None else None
     length_ratio = current.total_length / original.total_length if original.total_length else 1.0
 
     payload = {

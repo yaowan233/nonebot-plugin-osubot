@@ -25,7 +25,8 @@ api_ls = [
     "https://catboy.best/d/",
 ]
 osu_download_semaphore = asyncio.Semaphore(5)
-image_download_semaphore = asyncio.Semaphore(5)
+# 资料图会同时加载十张 BP 封面和多枚徽章，仍对全进程的图片下载统一限流。
+image_download_semaphore = asyncio.Semaphore(10)
 
 map_path.mkdir(parents=True, exist_ok=True)
 user_cache_path.mkdir(parents=True, exist_ok=True)
@@ -150,11 +151,12 @@ async def ensure_osu_file(set_id, map_id, checksum: str | None = None) -> Path:
     return downloaded
 
 
-async def get_projectimg(url: str) -> BytesIO:
+async def get_projectimg(url: str, *, timeout: float | None = None) -> BytesIO:
     if "avatar-guest.png" in url:
         url = "https://osu.ppy.sh/images/layout/avatar-guest.png"
     async with image_download_semaphore:
-        req = await safe_async_get(url)
+        # 排队等待空位不占用单次传输的超时额度。
+        req = await asyncio.wait_for(safe_async_get(url), timeout=timeout)
     if not req or req.status_code >= 400:
         raise Exception("图片下载失败")
     data = req.read()
@@ -195,7 +197,7 @@ async def make_badge_cache_file(badge: Badge):
     path = badge_cache_file(badge)
     if path.exists():
         return path
-    badge_icon = await asyncio.wait_for(get_projectimg(badge.image_url), timeout=3)
+    badge_icon = await get_projectimg(badge.image_url, timeout=3)
     task_id = id(asyncio.current_task())
     temporary = path.with_name(f".{path.name}.{task_id}.tmp")
     try:

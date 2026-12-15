@@ -1,7 +1,6 @@
 import json
 import threading
 from functools import lru_cache
-from itertools import islice
 from pathlib import Path
 
 from osu_tools import CalculationResult
@@ -224,15 +223,14 @@ async def warm_up_pp_calculator():
 
     from .file import map_path
 
+    def _warm():
+        # 首次安装也要提前加载运行时，无需为了预热下载谱面。
+        calculator = get_osu_calculator()
+        sample = next(map_path.glob("*/*.osu"), None)
+        if sample is not None:
+            calculator.calculate(str(sample.absolute()), 0, [], 100)
+
     try:
-        osu_files = await asyncio.to_thread(lambda: list(islice(map_path.glob("*/*.osu"), 1)))
-        if not osu_files:
-            return
-        path = str(osu_files[0].absolute())
-
-        def _warm():
-            get_osu_calculator().calculate(path, 0, [], 100)
-
         await asyncio.to_thread(_warm)
     except Exception as e:
         logger.debug(f"pp 计算器预热失败（不影响使用）: {e}")

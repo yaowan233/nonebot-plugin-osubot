@@ -31,6 +31,17 @@ def _has_star_rating_mod(score) -> bool:
     return any(mod.acronym.upper() in _STAR_RATING_MODS for mod in score.mods)
 
 
+async def _profile_stars(score, source: str) -> float:
+    beatmap = score.beatmap
+    if _has_star_rating_mod(score):
+        try:
+            path = await asyncio.wait_for(ensure_osu_file(beatmap.set_id, beatmap.id, beatmap.checksum), timeout=5)
+            return await asyncio.to_thread(cal_stars, score, str(path.absolute()), source)
+        except Exception:
+            pass
+    return beatmap.stars
+
+
 async def _profile_background(info: UnifiedUser, source: str) -> str | None:
     directory = user_cache_path / str(info.id)
     custom = directory / "info.png"
@@ -107,19 +118,12 @@ async def draw_info(
             asyncio.wait_for(_player_avatar_data_uri(info, source), timeout=3),
             asyncio.wait_for(_team_icon_data(info), timeout=3),
             asyncio.wait_for(_profile_background(info, source), timeout=4),
-            *(asyncio.wait_for(make_badge_cache_file(badge), timeout=3.5) for badge in visible_badges),
-            *(
-                asyncio.wait_for(
-                    ensure_osu_file(score.beatmap.set_id, score.beatmap.id, score.beatmap.checksum),
-                    timeout=5,
-                )
-                for score in mapped_scores
-                if _has_star_rating_mod(score)
-            ),
+            asyncio.gather(*(_profile_stars(score, source) for score in mapped_scores)),
             *(asyncio.wait_for(get_pfm_img(url, cover_path), timeout=5) for cover_path, url in cover_downloads.items()),
+            *(asyncio.wait_for(make_badge_cache_file(badge), timeout=5) for badge in visible_badges),
             return_exceptions=True,
         )
-        return results[0], results[1], results[2]
+        return results[:4]
 
     resources_task = asyncio.create_task(prepare_resources())
     # 对比
@@ -159,7 +163,7 @@ async def draw_info(
             resources_task.cancel()
             await asyncio.gather(resources_task, return_exceptions=True)
             raise
-    avatar_data, team_data, background_data = await resources_task
+    avatar_data, team_data, background_data, ratings = await resources_task
     if user:
         n_crank = user.c_rank
         n_grank = user.g_rank
@@ -231,16 +235,7 @@ async def draw_info(
     badge_count_change = _fmt_change(cur_badge, n_badge_count)
     badges = [Badge(**i.model_dump()) for i in info.badges] if info.badges else None
 
-    def build_best_play(score) -> DrawBestPlay | None:
-        if not score.beatmap:
-            return None
-        osu_file = map_path / str(score.beatmap.set_id) / f"{score.beatmap.id}.osu"
-        stars = score.beatmap.stars
-        if _has_star_rating_mod(score) and osu_file.exists():
-            try:
-                stars = cal_stars(score, str(osu_file.absolute()), source)
-            except Exception:
-                pass
+    def build_best_play(score, stars) -> DrawBestPlay:
         speed_changes = get_speed_change_labels(score.mods)
         mods = [mod.acronym for mod in score.mods]
         if "NC" in mods and "DT" in mods:
@@ -264,8 +259,7 @@ async def draw_info(
             ended_at=score.ended_at,
         )
 
-    prepared_plays = await asyncio.gather(*(asyncio.to_thread(build_best_play, score) for score in scores))
-    best_plays = [play for play in prepared_plays if play is not None]
+    best_plays = [build_best_play(score, rating) for score, rating in zip(mapped_scores, ratings)]
 
     rank_history = (info.rank_history or {}).get("data", [])
     draw_user = DrawUser(

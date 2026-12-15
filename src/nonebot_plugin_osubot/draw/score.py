@@ -19,9 +19,10 @@ from ..pp import cal_pp, get_osu_calculator, without_relax_mods
 from ..schema.score import Mod, UnifiedScore, NewStatistics
 from ..score_query import map_score_to_unified
 from ..api import build_unified_beatmap, get_map_scores, get_server, get_user_info_data, get_user_scores, osu_api
-from ..file import map_path, ensure_osu_file, user_cache_path, team_cache_path, get_projectimg
+from ..file import ensure_osu_file, user_cache_path, team_cache_path, get_projectimg
 from .utils import (
     calc_songlen,
+    gather_or_cancel,
     open_user_icon,
 )
 from .score_svg import render_score_svg
@@ -66,7 +67,7 @@ async def draw_score(
         raise ValueError(f"Unknown score project: {project}")
     scope = "best" if project == "bp" else "recent"
     pool_size = 200 if project == "bp" else 100
-    info_task = asyncio.create_task(get_user_info_data(uid, mode, source))
+    info_task = asyncio.create_task(get_user_info_data(uid, mode, source, use_score_cache=True))
     try:
         scores = await get_user_scores(
             uid,
@@ -108,15 +109,9 @@ async def draw_selected_score(
     info_task: asyncio.Task | None = None,
 ) -> tuple[BytesIO, UnifiedScore]:
     """Render one already-selected score without repeating list selection."""
-    task2 = asyncio.create_task(osu_api("map", map_id=score.beatmap.id))
-    info = await info_task if info_task is not None else await get_user_info_data(uid, mode, source)
-    user_path = user_cache_path / str(info.id)
-    user_path.mkdir(parents=True, exist_ok=True)
-    map_json = await task2
-    await ensure_osu_file(
-        score.beatmap.set_id,
-        score.beatmap.id,
-        map_json.get("checksum") or getattr(score.beatmap, "checksum", None),
+    info, map_json = await gather_or_cancel(
+        info_task if info_task is not None else get_user_info_data(uid, mode, source, use_score_cache=True),
+        osu_api("map", map_id=score.beatmap.id),
     )
     # 判断是否开启lazer模式
     if get_server(source).supports(ServerFeature.LEGACY_SCORE_RULES):
@@ -158,7 +153,10 @@ async def get_score_data(
     native_mode = int(map_json["mode_int"])
     mode = NGM[normalize_map_mode(FGM[mode], native_mode, source)]
     best_only = not mods and not search_condition and index is None
-    lookup = await get_map_scores(uid, mode, map_json, source, legacy_only=not is_lazer, best_only=best_only)
+    lookup, info = await gather_or_cancel(
+        get_map_scores(uid, mode, map_json, source, legacy_only=not is_lazer, best_only=best_only),
+        get_user_info_data(uid, mode, source, use_score_cache=True),
+    )
     if not lookup.scores:
         if lookup.origin == "history":
             raise NetworkError("该谱面没有官网排行榜，且本地历史库尚未收录该成绩")
@@ -175,12 +173,6 @@ async def get_score_data(
             score = matches[index - 1]
         else:
             score = max(matches, key=lambda row: (row.pp or 0, row.total_score))
-    info, _ = await asyncio.gather(
-        get_user_info_data(uid, mode, source),
-        ensure_osu_file(map_json["beatmapset_id"], mapid, map_json.get("checksum")),
-    )
-    user_path = user_cache_path / str(info.id)
-    user_path.mkdir(parents=True, exist_ok=True)
     # 判断是否开启lazer模式
     if get_server(source).supports(ServerFeature.LEGACY_SCORE_RULES):
         score = cal_score_info(is_lazer, score, source)
@@ -214,28 +206,23 @@ async def draw_score_pic(score_info: UnifiedScore, info: UnifiedUser, map_json, 
         else:
             temp_accuracy += 1
             mapinfo.cs = max(4.0, min(temp_accuracy, 7.0))
-    path = map_path / str(mapinfo.beatmapset_id)
-    path.mkdir(parents=True, exist_ok=True)
-    # pp
-    osu = path / f"{mapinfo.id}.osu"
-    pp_info = cal_pp(score_info, str(osu.absolute()), source)
-    # Display the recorded value when available; unranked plays may only have a local estimate.
-    display_pp = score_info.pp if score_info.pp is not None else pp_info.pp
-    # Prefer the difficulty with this play's mods applied. RX/AP may need the server fallback.
-    api_stars = score_info.beatmap.stars if score_info.beatmap else None
-    map_stars = mapinfo.difficulty_rating
-    display_stars = pp_info.stars or api_stars or map_stars or 0
-    return await render_score_template(
-        score_info,
-        info,
-        mapinfo,
-        pp_info,
-        display_pp,
-        display_stars,
-        grank,
-        str(osu.absolute()),
-        source,
-    )
+    return await render_score_template(score_info, info, mapinfo, grank, source)
+
+
+async def _score_map_assets(score: UnifiedScore, beatmap: Beatmap, source: str):
+    # Both the cover filename and PP depend on the same validated .osu revision.
+    checksum = beatmap.checksum or getattr(score.beatmap, "checksum", None)
+    path = await ensure_osu_file(beatmap.beatmapset_id, beatmap.id, checksum)
+
+    def calculate():
+        osu_path = str(path.absolute())
+        pp_info = cal_pp(score, osu_path, source)
+        ln_ratio = None
+        if score.ruleset_id % 4 == 3:
+            ln_ratio = _mania_ln_ratio(osu_path, without_relax_mods(score).mods, beatmap)
+        return pp_info, ln_ratio
+
+    return await gather_or_cancel(asyncio.to_thread(calculate), _cover_data_uri(beatmap.id, beatmap.beatmapset_id))
 
 
 def _format_stat(value) -> str:
@@ -290,6 +277,9 @@ async def _owner_avatar_data(owner_id: int) -> str:
     owner_path = user_cache_path / str(owner_id)
     owner_path.mkdir(parents=True, exist_ok=True)
     avatar_path = owner_path / "mapper_avatar.png"
+    map_avatar = avatar_path.with_suffix(".jpg")
+    if not avatar_path.exists() and map_avatar.exists():
+        avatar_path = map_avatar
     try:
         if not avatar_path.exists():
             avatar_bytes = await get_projectimg(f"https://a.ppy.sh/{owner_id}")
@@ -321,27 +311,15 @@ async def render_score_template(
     score_info: UnifiedScore,
     info: UnifiedUser,
     mapinfo: Beatmap,
-    pp_info,
-    display_pp: float,
-    display_stars: float,
     grank,
-    osu_path: str,
     source: str,
 ) -> BytesIO:
     server = get_server(source)
-    # 封面/玩家头像/team 图标互不依赖，与 pp 计算、数据组装并行下载
-    cover_task = asyncio.create_task(_cover_data_uri(mapinfo.id, mapinfo.beatmapset_id))
-    avatar_task = asyncio.create_task(_player_avatar_data_uri(info, source))
-    team_icon_task = asyncio.create_task(_team_icon_data(info))
-
+    (user_cache_path / str(info.id)).mkdir(parents=True, exist_ok=True)
     mode = score_info.ruleset_id % 4
     mode_names = ["标准模式", "太鼓模式", "接水果模式", "键盘模式"]
     mode_codes = ["STD", "TAIKO", "CTB", "MANIA"]
     stats = score_info.statistics
-    # 推演一律基于移除了 RX/AP mod 的成绩副本（非 relax 的 pp 值），
-    # 且不污染 score_info.statistics 的判定数显示。
-    pp_score = without_relax_mods(score_info)
-    ln_ratio = _mania_ln_ratio(osu_path, pp_score.mods, mapinfo) if mode == 3 else None
 
     if mode == 0:
         judgements = [
@@ -391,7 +369,17 @@ async def render_score_template(
         owner_id = owner.id if hasattr(owner, "id") else owner["id"]
         username = owner.username if hasattr(owner, "username") else owner["username"]
         owner_pairs.append((owner_id, username))
-    owner_avatars = await asyncio.gather(*(_owner_avatar_data(owner_id) for owner_id, _ in owner_pairs))
+    map_assets, player_avatar, team_icon, *owner_avatars = await gather_or_cancel(
+        _score_map_assets(score_info, mapinfo, source),
+        _player_avatar_data_uri(info, source),
+        _team_icon_data(info),
+        *(_owner_avatar_data(owner_id) for owner_id, _ in owner_pairs),
+    )
+    (pp_info, ln_ratio), cover = map_assets
+    # Keep recorded PP when available, but use the modded difficulty from the calculator.
+    display_pp = score_info.pp if score_info.pp is not None else pp_info.pp
+    api_stars = score_info.beatmap.stars if score_info.beatmap else None
+    display_stars = pp_info.stars or api_stars or mapinfo.difficulty_rating or 0
     owner_data = [
         {"id": owner_id, "username": username, "avatar": avatar}
         for (owner_id, username), avatar in zip(owner_pairs, owner_avatars)
@@ -399,7 +387,6 @@ async def render_score_template(
 
     mod_data = [{"name": mod.acronym, "speed_change": get_speed_change_label(mod)} for mod in score_info.mods]
 
-    cover, player_avatar = await asyncio.gather(cover_task, avatar_task)
     total_objects = mapinfo.count_circles + mapinfo.count_sliders + mapinfo.count_spinners
     combo = (
         f"{score_info.max_combo:,} / {pp_info.max_combo:,}x"
@@ -412,9 +399,7 @@ async def render_score_template(
     combo_is_full = bool(pp_info.max_combo and score_info.max_combo >= pp_info.max_combo)
     team = info.team.model_dump() if info.team else None
     if team is not None:
-        team["icon"] = await team_icon_task
-    else:
-        team_icon_task.cancel()
+        team["icon"] = team_icon
     profile_third_label = "成绩排名" if grank else "玩家等级"
     profile_third_value = (
         f"#{grank}"

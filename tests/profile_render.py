@@ -4,6 +4,9 @@
 用法：
     uv run --dev python -m pytest tests/profile_render.py -q -s
 
+单独运行 test_profile_commands 可从模拟群消息计时到 OneBot 发送接口。
+需要真实 osu! API 凭据，绑定和发送端使用本地模拟，不会发出消息。
+
 对同一用户同一模式连跑 3 次：
   hot#1  热缓存第 1 次（含原生渲染器首次加载开销）
   hot#2  热缓存第 2 次（稳定态）
@@ -67,6 +70,7 @@ def _install_instrumentation(monkeypatch):
 
     for name in (
         "get_user_scores",
+        "get_map_scores",
         "get_user_info_data",
         "osu_api",
         "ensure_osu_file",
@@ -278,3 +282,103 @@ async def test_profile_map(app: App, monkeypatch):
 
     await run_once("cold-process")
     await run_once("hot")
+
+
+@pytest.mark.asyncio
+async def test_profile_commands(app: App, monkeypatch):
+    """Profile real matcher, API, drawing and OneBot image export without contacting a chat."""
+    import json
+    from statistics import median
+
+    import nonebot
+    from nonebot.adapters.onebot.v11 import Adapter, Bot, Message
+    from fake import fake_group_message_event_v11
+    from utils import make_mock_session, make_mock_user, patch_session
+    from nonebot_plugin_osubot.matcher.bp import bp, pfm
+    from nonebot_plugin_osubot.matcher.info import info
+    from nonebot_plugin_osubot.matcher.map import osu_map
+    from nonebot_plugin_osubot.matcher.score import score
+
+    import nonebot_plugin_osubot.draw.info as info_mod
+    import nonebot_plugin_osubot.draw.map as map_mod
+
+    _install_instrumentation(monkeypatch)
+    render_info = info_mod.render_info_svg
+    assets = {}
+
+    async def count_assets(data):
+        for name, field in (("badges", "image_data"), ("best_plays", "cover_data")):
+            rows = data.get(name) or []
+            assets[name] = f"{sum(bool(row.get(field)) for row in rows)}/{len(rows)}"
+        return await render_info(data)
+
+    monkeypatch.setattr(info_mod, "render_info_svg", count_assets)
+    for module, names in (
+        (
+            info_mod,
+            (
+                "get_user_info_data",
+                "get_user_scores",
+                "_profile_background",
+                "make_badge_cache_file",
+                "ensure_osu_file",
+                "get_pfm_img",
+                "render_info_svg",
+                "save_user_info_snapshot",
+            ),
+        ),
+        (map_mod, ("get_beatmapsets_info", "beatmap_background_data_uri", "cached_avatar_data_uri", "render_map_svg")),
+    ):
+        for name in names:
+            monkeypatch.setattr(module, name, _wrap_async(getattr(module, name), name))
+    session = make_mock_session()
+    session.scalar.return_value = make_mock_user(osu_id=UID, lazer_mode=True)
+    adapter = nonebot.get_adapter(Adapter)
+
+    async def measure(matcher, command, label):
+        event = fake_group_message_event_v11(message=Message(command))
+        sent = []
+
+        async def capture(event, message, **kwargs):
+            image = next((segment for segment in message if segment.type == "image"), None)
+            assert image is not None, f"{command} did not produce an image"
+            size = len(json.dumps(image.data))
+            sent.append((time.perf_counter(), size))
+            return {"message_id": 1}
+
+        _reset()
+        async with app.test_matcher(matcher) as ctx:
+            bot = ctx.create_bot(base=Bot, adapter=adapter)
+            monkeypatch.setattr(bot, "send", capture)
+            ctx.receive_event(bot, event)
+            ctx.should_finished()
+            started = time.perf_counter()
+
+        assert len(sent) == 1
+        finished, size = sent[0]
+        elapsed = finished - started
+        detail = ""
+        if matcher in (bp, score):
+            scores_time = _timings["get_user_scores"] + _timings["get_map_scores"]
+            detail = (
+                f" user={_timings['get_user_info_data']:.3f} scores={scores_time:.3f}"
+                f" map={_timings['osu_api']:.3f} file={_timings['ensure_osu_file']:.3f}"
+                f" pp={_timings['cal_pp']:.3f} bg={_timings['get_bg']:.3f} svg={_timings['render_score_svg']:.3f}"
+            )
+        elif matcher in (info, osu_map):
+            detail = "".join(f" {k}={v:.3f}x{_counts[k]}" for k, v in _timings.items())
+        if matcher is info:
+            detail += "".join(f" {k}={v}" for k, v in assets.items())
+        print(f"OSU_PERF {command} {label} total={elapsed:.3f}s bytes={size}{detail}")
+        return elapsed
+
+    with patch_session("nonebot_plugin_osubot.matcher.utils", session):
+        await measure(bp, "/bp 1", "first")
+        for matcher, command in ((bp, "/bp 1"), (score, "/s")):
+            samples = [await measure(matcher, command, f"warm{i}") for i in range(1, 4)]
+            print(f"OSU_PERF {command} median={median(samples):.3f}s")
+        for matcher, command in ((osu_map, "/map"), (info, "/info"), (pfm, "/pfm 1-5")):
+            await measure(matcher, command, "first")
+            await measure(matcher, command, "repeat")
+            if matcher is info:
+                await measure(matcher, command, "warm")

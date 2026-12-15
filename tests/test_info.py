@@ -236,3 +236,25 @@ async def test_g0v0_info_does_not_read_official_snapshots(tmp_path):
         result = await draw_info_module.draw_info(408, "osu", 7, "g0v0")
 
     assert result == FAKE_IMG
+
+
+@pytest.mark.asyncio
+async def test_profile_stars_use_verified_file_and_fall_back_on_failed_download(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from nonebot_plugin_osubot.draw import info
+
+    beatmap = SimpleNamespace(id=2, set_id=3, checksum="new", stars=4.0)
+    score = SimpleNamespace(beatmap=beatmap, mods=[SimpleNamespace(acronym="DT")])
+    verified = tmp_path / "2.osu"
+    fetch = AsyncMock(side_effect=[verified, OSError()])
+    calculate = Mock(return_value=5.5)
+    monkeypatch.setattr(info, "ensure_osu_file", fetch)
+    monkeypatch.setattr(info, "cal_stars", calculate)
+    assert await info._profile_stars(score, "osu") == 5.5
+    fetch.assert_awaited_once_with(3, 2, "new")
+    assert await info._profile_stars(score, "osu") == 4.0
+    score.mods = []
+    assert await info._profile_stars(score, "osu") == 4.0
+    assert fetch.await_count == 2
+    calculate.assert_called_once_with(score, str(verified), "osu")

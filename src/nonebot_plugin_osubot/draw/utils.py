@@ -1,4 +1,5 @@
 import os
+import asyncio
 import random
 import datetime
 from io import BytesIO
@@ -19,6 +20,18 @@ from ..schema import SeasonalBackgrounds
 from ..api import get_seasonal_bg, get_server, safe_async_get
 from .static import ColorArr
 from ..file import map_path, download_osu, get_projectimg, user_cache_path, team_cache_path
+
+
+async def gather_or_cancel(*jobs):
+    """Cancel sibling downloads on failure, preserving the original exception on Python 3.10."""
+    tasks = [asyncio.ensure_future(job) for job in jobs]
+    try:
+        return await asyncio.gather(*tasks)
+    except BaseException:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        raise
 
 
 def draw_fillet(img, radii):

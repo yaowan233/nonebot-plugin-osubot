@@ -657,3 +657,40 @@ def test_map_uses_requested_components_instead_of_ss_for_target():
     assert "瞄准  300" in svg
     assert "读图" not in svg
     assert "手电" not in svg
+
+
+@pytest.mark.parametrize("mods", [[], ["DT"]])
+def test_map_calculation_reuses_unmodified_attributes(tmp_path, monkeypatch, mods):
+    from unittest.mock import Mock
+    import nonebot_plugin_osubot.draw.map as module
+
+    path = tmp_path / "1.osu"
+    attributes = Mock(side_effect=["original", "modded"])
+    monkeypatch.setattr(module, "_ruleset_map", attributes)
+    monkeypatch.setattr(module, "_performance_payload", lambda *args: ({"stars": 5}, {}))
+    original, current, performance, _ = module._calculate_map(path, 0, mods)
+    assert original == "original"
+    assert current == ("modded" if mods else "original")
+    assert attributes.call_count == (2 if mods else 1)
+    assert performance["stars"] == 5
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first", ["score", "map"])
+async def test_score_and_map_reuse_mapper_avatar(tmp_path, monkeypatch, first):
+    from io import BytesIO
+    from unittest.mock import AsyncMock
+    from nonebot_plugin_osubot.draw import map_render, score
+
+    avatar = BytesIO()
+    Image.new("RGBA", (80, 80), "blue").save(avatar, "PNG")
+    avatar.seek(0)
+    download = AsyncMock(return_value=avatar)
+    for module in (map_render, score):
+        monkeypatch.setattr(module, "user_cache_path", tmp_path)
+        monkeypatch.setattr(module, "get_projectimg", download)
+
+    draws = (score._owner_avatar_data, map_render.cached_avatar_data_uri)
+    for draw in draws if first == "score" else reversed(draws):
+        assert (await draw(42)).startswith("data:image/")
+    download.assert_awaited_once_with("https://a.ppy.sh/42")

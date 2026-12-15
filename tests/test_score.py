@@ -20,7 +20,7 @@ FAKE_IMG_B64 = base64.b64encode(FAKE_IMG).decode()
 
 
 @pytest.mark.asyncio
-async def test_draw_score_can_return_selected_beatmap_context(tmp_path):
+async def test_draw_score_can_return_selected_beatmap_context():
     """The drawing layer exposes the exact score selected after filtering/indexing."""
     from nonebot_plugin_osubot.draw.score import draw_score
 
@@ -29,11 +29,9 @@ async def test_draw_score_can_return_selected_beatmap_context(tmp_path):
     module = "nonebot_plugin_osubot.draw.score"
 
     with (
-        patch(f"{module}.map_path", tmp_path),
         patch(f"{module}.get_user_scores", new=AsyncMock(return_value=[score])),
         patch(f"{module}.get_user_info_data", new=AsyncMock(return_value=user)),
         patch(f"{module}.osu_api", new=AsyncMock(return_value={})),
-        patch(f"{module}.ensure_osu_file", new=AsyncMock()),
         patch(f"{module}.cal_score_info", side_effect=lambda _, value, __: value),
         patch(f"{module}.draw_score_pic", new=AsyncMock(return_value=BytesIO(FAKE_IMG))),
     ):
@@ -46,7 +44,7 @@ async def test_draw_score_can_return_selected_beatmap_context(tmp_path):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("project", "pool_size"), [("bp", 200), ("recent", 100), ("pr", 100)])
-async def test_draw_score_can_return_selected_score_and_fetch_enough_for_mod_filter(tmp_path, project, pool_size):
+async def test_draw_score_can_return_selected_score_and_fetch_enough_for_mod_filter(project, pool_size):
     from nonebot_plugin_osubot.draw.score import draw_score
 
     score = SimpleNamespace(
@@ -58,11 +56,9 @@ async def test_draw_score_can_return_selected_score_and_fetch_enough_for_mod_fil
     get_scores = AsyncMock(return_value=[SimpleNamespace(mods=[]), score])
 
     with (
-        patch(f"{module}.map_path", tmp_path),
         patch(f"{module}.get_user_scores", new=get_scores),
         patch(f"{module}.get_user_info_data", new=AsyncMock(return_value=user)),
         patch(f"{module}.osu_api", new=AsyncMock(return_value={})),
-        patch(f"{module}.ensure_osu_file", new=AsyncMock()),
         patch(f"{module}.cal_score_info", side_effect=lambda _, value, __: value),
         patch(f"{module}.draw_score_pic", new=AsyncMock(return_value=BytesIO(FAKE_IMG))),
     ):
@@ -431,7 +427,7 @@ async def test_map_search_filters_before_best_or_range(app: App, tmp_path, comma
         patch(f"{module}.ensure_osu_file", new=AsyncMock()),
         patch(f"{module}.Beatmap", return_value=SimpleNamespace(**metadata)),
         patch(f"{module}._player_avatar_data_uri", new=AsyncMock(return_value="")),
-        patch(f"{module}.map_path", tmp_path),
+        patch("nonebot_plugin_osubot.draw.score_history.map_path", tmp_path),
         patch("nonebot_plugin_osubot.draw.score.user_cache_path", tmp_path),
         patch("nonebot_plugin_osubot.draw.score.draw_score_pic", new=AsyncMock(return_value=BytesIO(FAKE_IMG))) as pic,
         patch("nonebot_plugin_osubot.draw.score_history.get_pfm_img", new=AsyncMock()),
@@ -451,3 +447,181 @@ async def test_map_search_filters_before_best_or_range(app: App, tmp_path, comma
     assert fetch.call_args.args[2]["id"] == 123
     shown = [row["pp"] for row in listing.call_args.args[0]["plays"]] if many else [pic.call_args.args[0].pp]
     assert shown == expected
+
+
+@pytest.mark.asyncio
+async def test_score_calculation_and_cover_fetch_overlap(tmp_path, monkeypatch):
+    import asyncio
+    import threading
+    from nonebot_plugin_osubot.draw import score as module
+    from nonebot_plugin_osubot.schema.score import UnifiedScore, NewStatistics
+
+    row = UnifiedScore(
+        ruleset_id=0,
+        rank="S",
+        accuracy=99,
+        total_score=123456,
+        ended_at="2026-01-01T00:00:00",
+        max_combo=100,
+        statistics=NewStatistics(great=100),
+        passed=True,
+        pp=300,
+        mods=[],
+    )
+    info = SimpleNamespace(id=1, username="tester", team=None, support_level=0, country_code="CN", statistics=None)
+    metadata = {
+        "id": 2,
+        "beatmapset_id": 3,
+        "accuracy": 8,
+        "ar": 9,
+        "cs": 4,
+        "drain": 6,
+        "difficulty_rating": 5,
+        "mode": "osu",
+        "bpm": 180,
+        "total_length": 90,
+        "count_circles": 100,
+        "count_sliders": 0,
+        "count_spinners": 0,
+        "owners": [],
+        "version": "Hard",
+        "status": "ranked",
+        "checksum": "revision",
+        "beatmapset": SimpleNamespace(user_id=4, creator="mapper", artist="artist", title="title"),
+    }
+    loop_thread = threading.get_ident()
+    loop = asyncio.get_running_loop()
+    calculating = asyncio.Event()
+    cover_started = threading.Event()
+
+    def calculate(*args):
+        assert threading.get_ident() != loop_thread
+        loop.call_soon_threadsafe(calculating.set)
+        assert cover_started.wait(timeout=2)
+        return SimpleNamespace(pp=301, stars=5.1, max_combo=100)
+
+    async def cover(*args):
+        cover_started.set()
+        await asyncio.wait_for(calculating.wait(), timeout=2)
+        return "cover"
+
+    ensure = AsyncMock(return_value=tmp_path / "2.osu")
+    monkeypatch.setattr(module, "ensure_osu_file", ensure)
+    monkeypatch.setattr(module, "user_cache_path", tmp_path)
+    monkeypatch.setattr(module, "Beatmap", SimpleNamespace)
+    monkeypatch.setattr(module, "cal_pp", calculate)
+    monkeypatch.setattr(module, "_cover_data_uri", cover)
+    monkeypatch.setattr(module, "_owner_avatar_data", AsyncMock(return_value="owner"))
+    monkeypatch.setattr(module, "_player_avatar_data_uri", AsyncMock(return_value="player"))
+    render = AsyncMock(return_value=BytesIO(FAKE_IMG))
+    monkeypatch.setattr(module, "render_score_svg", render)
+    await module.draw_score_pic(row, info, metadata, "", "osu")
+    ensure.assert_awaited_once_with(3, 2, "revision")
+    data = render.await_args.args[0]
+    assert data["cover"] == "cover"
+    assert data["pp"] == "300.00"
+    assert data["stars"] == "5.10"
+
+
+@pytest.mark.asyncio
+async def test_map_score_lookup_overlaps_user_lookup(monkeypatch):
+    import asyncio
+    from nonebot_plugin_osubot.draw import score as module
+    from test_bp_filters import make_score
+
+    player_ready = asyncio.Event()
+    lookup_started = asyncio.Event()
+
+    async def player(*args, **kwargs):
+        player_ready.set()
+        await asyncio.wait_for(lookup_started.wait(), timeout=2)
+        return SimpleNamespace(id=1)
+
+    async def lookup(*args, **kwargs):
+        lookup_started.set()
+        await asyncio.wait_for(player_ready.wait(), timeout=2)
+        return SimpleNamespace(scores=[make_score(ruleset_id=0)], position=1)
+
+    monkeypatch.setattr(module, "osu_api", AsyncMock(return_value={"mode_int": 0, "beatmapset_id": 1}))
+    monkeypatch.setattr(module, "get_map_scores", lookup)
+    monkeypatch.setattr(module, "get_user_info_data", player)
+    monkeypatch.setattr(module, "draw_score_pic", AsyncMock(return_value=BytesIO(FAKE_IMG)))
+    image = await module.get_score_data(123, True, "osu", [], 456)
+    assert image.getvalue() == FAKE_IMG
+
+
+@pytest.mark.asyncio
+async def test_pp_startup_initializes_calculator_even_without_cached_maps(monkeypatch, tmp_path):
+    import threading
+    import asyncio
+    from nonebot_plugin_osubot import file, pp
+
+    # Let the app's startup hook finish before replacing the calculator factory.
+    await asyncio.gather(
+        *(t for t in asyncio.all_tasks() if getattr(t.get_coro(), "__name__", "") == "warm_up_pp_calculator")
+    )
+    workers = []
+
+    def initialize():
+        workers.append(threading.get_ident())
+
+    monkeypatch.setattr(file, "map_path", tmp_path)
+    monkeypatch.setattr(pp, "get_osu_calculator", initialize)
+    await pp.warm_up_pp_calculator()
+    assert len(workers) == 1
+    assert workers[0] != threading.get_ident()
+
+
+@pytest.mark.asyncio
+async def test_repeat_score_cards_refresh_plays_and_reuse_only_matching_profile(monkeypatch):
+    from nonebot_plugin_osubot import api
+    from nonebot_plugin_osubot.draw import score as module
+
+    monkeypatch.setattr(api, "_score_profiles", {})
+    uid = 4526200
+    user = SimpleNamespace(id=uid)
+    profile = AsyncMock(return_value=user)
+    monkeypatch.setattr(api.get_server("osu"), "get_user", profile)
+    monkeypatch.setattr(api, "save_user_info_snapshot", AsyncMock())
+    rows = [SimpleNamespace(beatmap=SimpleNamespace(id=i)) for i in range(3)]
+    scores = AsyncMock(side_effect=[[row] for row in rows])
+    monkeypatch.setattr(module, "get_user_scores", scores)
+    monkeypatch.setattr(module, "osu_api", AsyncMock(return_value={}))
+    monkeypatch.setattr(module, "cal_score_info", lambda _, row, __: row)
+    monkeypatch.setattr(module, "draw_score_pic", AsyncMock(return_value=BytesIO(FAKE_IMG)))
+
+    for row, mode in zip(rows, ("osu", "osu", "mania")):
+        _, selected = await module.draw_score("recent", uid, True, mode, [], [], return_score=True)
+        assert selected is row
+    assert scores.await_count == 3
+    assert profile.await_count == 2
+    await api.get_user_info_data(uid, "osu")
+    assert profile.await_count == 3
+
+
+@pytest.mark.asyncio
+async def test_failed_score_lookup_stops_pending_profile_request(monkeypatch):
+    import asyncio
+    from nonebot_plugin_osubot.draw import score as module
+    from nonebot_plugin_osubot.exceptions import NetworkError
+
+    started = asyncio.Event()
+    stopped = asyncio.Event()
+
+    async def profile(*args, **kwargs):
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            stopped.set()
+
+    async def lookup(*args, **kwargs):
+        await asyncio.wait_for(started.wait(), timeout=2)
+        raise NetworkError("no score")
+
+    monkeypatch.setattr(module, "osu_api", AsyncMock(return_value={"mode_int": 0}))
+    monkeypatch.setattr(module, "get_user_info_data", profile)
+    monkeypatch.setattr(module, "get_map_scores", lookup)
+    with pytest.raises(NetworkError, match="no score"):
+        await module.get_score_data(123, True, "osu", [], 456)
+    assert stopped.is_set()

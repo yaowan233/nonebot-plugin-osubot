@@ -55,6 +55,9 @@ async def cached_avatar_data_uri(user_id: int) -> str:
     cache_path.parent.mkdir(parents=True, exist_ok=True)
     if cache_path.exists():
         return file_data_uri(cache_path, "image/jpeg")
+    score_avatar = cache_path.with_suffix(".png")
+    if score_avatar.exists():
+        return file_data_uri(score_avatar, "image/png")
     result = await remote_image_data_uri(f"https://a.ppy.sh/{user_id}")
     try:
         _header, encoded = result.split(",", 1)
