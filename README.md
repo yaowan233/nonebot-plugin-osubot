@@ -155,7 +155,7 @@ OSU_KEY=你的客户端密钥
 安装插件时会自动安装对应平台的预编译 wheel，无需下载可执行文件或新增配置；
 原生渲染失败时会自动回退现有浏览器渲染链路。
 
-使用 `osu-beatmap-preview-py>=0.1.14` 的本地文件接口，PNG/GIF 预览优先通过
+使用 `osu-beatmap-preview-py>=0.1.16,<0.2.0` 的本地文件接口，PNG/GIF 预览优先通过
 `osu_file` 传入 `data/osu/map/<setid>/<mapid>.osu`，复用已有缓存并按官网 checksum
 刷新旧版本。MP4 需要谱面包内的音频资源，继续使用在线资源下载流程。
 
