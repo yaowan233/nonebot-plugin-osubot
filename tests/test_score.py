@@ -631,21 +631,30 @@ async def test_failed_score_lookup_stops_pending_profile_request(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_missing_score_map_downloads_background_during_file_validation(tmp_path, monkeypatch):
+@pytest.mark.parametrize("prefetch_ready", [True, False], ids=["prefetch-first", "validation-first"])
+async def test_missing_score_map_downloads_background_during_file_validation(tmp_path, monkeypatch, prefetch_ready):
     import asyncio
-    from nonebot_plugin_osubot.draw import score
+    from nonebot_plugin_osubot.draw import map_render, score
     from nonebot_plugin_osubot.info import bg
     from PIL import Image
 
     fetching = asyncio.Event()
-    validated = asyncio.Event()
+    named_requested = asyncio.Event()
     path = tmp_path / "1" / "2.osu"
     path.parent.mkdir()
 
-    async def background(map_id, set_id, name):
-        assert (map_id, set_id, name) == (2, 1, None)
+    async def background(map_id, set_id, name, *, named_only=False):
+        assert (map_id, set_id) == (2, 1)
+        if named_only:
+            assert name == "bg.jpg"
+            assert path.is_file()
+            named_requested.set()
+            return None
+        assert name is None
         fetching.set()
-        await asyncio.wait_for(validated.wait(), 2)
+        if not prefetch_ready:
+            # Keep the ID-based download in flight until the filename mirror is requested.
+            await asyncio.wait_for(named_requested.wait(), 2)
         stream = BytesIO()
         Image.new("RGB", (80, 80), "red").save(stream, "JPEG")
         return stream
@@ -653,9 +662,10 @@ async def test_missing_score_map_downloads_background_during_file_validation(tmp
     async def ensure(*args):
         await asyncio.wait_for(fetching.wait(), 2)
         path.write_text('0,0,"bg.jpg",0,0', encoding="utf8")
-        validated.set()
         return path
 
+    fallback = AsyncMock(side_effect=AssertionError("unexpected CDN fallback"))
+    monkeypatch.setattr(map_render, "remote_image_data_uri", fallback)
     monkeypatch.setattr(bg, "map_path", tmp_path)
     monkeypatch.setattr(bg, "get_map_bg", background)
     monkeypatch.setattr(score, "ensure_osu_file", ensure)
@@ -663,5 +673,7 @@ async def test_missing_score_map_downloads_background_during_file_validation(tmp
     beatmap = SimpleNamespace(id=2, beatmapset_id=1, checksum="new")
     row = SimpleNamespace(ruleset_id=0)
     _, cover = await score._score_map_assets(row, beatmap, "osu")
+    assert named_requested.is_set() == (not prefetch_ready)
+    fallback.assert_not_awaited()
     assert cover.startswith("data:image/jpeg")
     assert (path.parent / "bg.jpg").is_file()
