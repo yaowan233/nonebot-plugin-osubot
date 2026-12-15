@@ -214,7 +214,7 @@ async def test_bp_list_falls_back_to_api_values_when_osu_download_fails(tmp_path
 
     with (
         patch.object(bp, "map_path", tmp_path),
-        patch.object(bp, "get_pfm_img", new=AsyncMock()),
+        patch.object(bp, "get_pfm_img", new=AsyncMock(side_effect=TimeoutError("cover timed out"))),
         patch.object(bp, "ensure_osu_file", new=AsyncMock(side_effect=Exception("download failed"))),
         patch.object(bp, "_player_avatar_data_uri", new=AsyncMock(return_value=None)),
         patch.object(bp, "_team_icon_data", new=AsyncMock(return_value=None)),
@@ -438,3 +438,20 @@ async def test_bp_list_reuses_score_profile_but_refetches_scores(monkeypatch):
         await bp.draw_bp("bp", 12546, True, "osu", [], 1, 5, 0, [], "osu")
     assert scores.await_count == 2
     assert profile.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_optional_file_wait_does_not_block_the_whole_list(monkeypatch):
+    import nonebot_plugin_osubot.draw.bp as bp
+
+    stopped = asyncio.Event()
+
+    async def slow():
+        try:
+            await asyncio.Event().wait()
+        finally:
+            stopped.set()
+
+    monkeypatch.setattr(bp, "_LIST_ASSET_TIMEOUT", 0.01, raising=False)
+    await asyncio.wait_for(bp._gather_optional_assets([slow()], batch_size=5, label="谱面文件"), 1)
+    assert stopped.is_set()

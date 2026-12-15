@@ -73,13 +73,19 @@ def _calculated_pp(score: UnifiedScore, osu_file, source: str) -> float:
     return value
 
 
-async def _gather_optional_osu_files(tasks: list) -> None:
-    """Download list-only calculation resources without making them fatal."""
-    results = await asyncio.gather(*tasks, return_exceptions=True)
-    failures = [result for result in results if isinstance(result, BaseException)]
+_LIST_ASSET_TIMEOUT = 5.0
+
+
+async def _gather_optional_assets(tasks: list, *, batch_size: int, label: str) -> None:
+    """A missing thumbnail or optional star calculation should not discard the list."""
+    if not tasks:
+        return
+    # Leave room for multiple batches on long lists behind the shared download limits.
+    budget = _LIST_ASSET_TIMEOUT * ((len(tasks) + batch_size - 1) // batch_size)
+    results = await asyncio.gather(*(asyncio.wait_for(task, budget) for task in tasks), return_exceptions=True)
+    failures = sum(isinstance(result, BaseException) for result in results)
     if failures:
-        logger.warning(f"BP 列表有 {len(failures)} 个谱面文件下载失败，已使用 API 数据继续渲染")
-        logger.debug(f"BP 列表谱面下载失败详情: {failures!r}")
+        logger.warning(f"BP 列表有 {failures} 个{label}下载失败，已使用 API 数据继续渲染")
 
 
 async def draw_bp(
@@ -365,7 +371,10 @@ async def draw_pfm(
         for score in score_ls_filtered
         if _requires_osu_file(score)
     ]
-    resources = [asyncio.gather(*cover_tasks), _gather_optional_osu_files(osu_tasks)]
+    resources = [
+        _gather_optional_assets(cover_tasks, batch_size=10, label="封面"),
+        _gather_optional_assets(osu_tasks, batch_size=5, label="谱面文件"),
+    ]
     if info is None:
         info, *_ = await asyncio.gather(get_user_info_data(uid, mode, source, use_score_cache=True), *resources)
         resources = []

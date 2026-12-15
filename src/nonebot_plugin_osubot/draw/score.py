@@ -10,6 +10,7 @@ from PIL import Image
 from ..utils import FGM, NGM, normalize_map_mode
 from ..mods import get_mods_list, get_speed_change_label
 from ..exceptions import NetworkError
+from ..info.bg import prefetch_background
 from ..schema.user import UnifiedUser
 from ..schema import Beatmap
 from ..server import ServerFeature
@@ -210,11 +211,9 @@ async def draw_score_pic(score_info: UnifiedScore, info: UnifiedUser, map_json, 
 
 
 async def _score_map_assets(score: UnifiedScore, beatmap: Beatmap, source: str):
-    # Both the cover filename and PP depend on the same validated .osu revision.
     checksum = beatmap.checksum or getattr(score.beatmap, "checksum", None)
-    path = await ensure_osu_file(beatmap.beatmapset_id, beatmap.id, checksum)
 
-    def calculate():
+    def calculate(path: Path):
         osu_path = str(path.absolute())
         pp_info = cal_pp(score, osu_path, source)
         ln_ratio = None
@@ -222,7 +221,11 @@ async def _score_map_assets(score: UnifiedScore, beatmap: Beatmap, source: str):
             ln_ratio = _mania_ln_ratio(osu_path, without_relax_mods(score).mods, beatmap)
         return pp_info, ln_ratio
 
-    return await gather_or_cancel(asyncio.to_thread(calculate), _cover_data_uri(beatmap.id, beatmap.beatmapset_id))
+    async with prefetch_background(beatmap.id, beatmap.beatmapset_id) as prefetch:
+        path = await ensure_osu_file(beatmap.beatmapset_id, beatmap.id, checksum)
+        return await gather_or_cancel(
+            asyncio.to_thread(calculate, path), _cover_data_uri(beatmap.id, beatmap.beatmapset_id, prefetch)
+        )
 
 
 def _format_stat(value) -> str:
@@ -253,9 +256,11 @@ def _png_file_data_uri(path: Path) -> str:
     return f"data:image/png;base64,{base64.b64encode(path.read_bytes()).decode()}"
 
 
-async def _cover_data_uri(map_id: int, set_id: int) -> str:
+async def _cover_data_uri(map_id: int, set_id: int, prefetch=None) -> str:
     try:
-        cover = await card_background(map_id, set_id, f"https://assets.ppy.sh/beatmaps/{set_id}/covers/cover@2x.jpg")
+        cover = await card_background(
+            map_id, set_id, f"https://assets.ppy.sh/beatmaps/{set_id}/covers/cover@2x.jpg", prefetch
+        )
         if isinstance(cover, str):
             return cover
         try:
@@ -268,7 +273,7 @@ async def _cover_data_uri(map_id: int, set_id: int) -> str:
 
 async def _player_avatar_data_uri(info: UnifiedUser, source: str) -> str:
     try:
-        player_image = await open_user_icon(info, source)
+        player_image = await asyncio.wait_for(open_user_icon(info, source), timeout=4)
         avatar = _image_data_uri(player_image, max_size=(128, 128))
         player_image.close()
         return avatar
@@ -285,7 +290,7 @@ async def _owner_avatar_data(owner_id: int) -> str:
         avatar_path = map_avatar
     try:
         if not avatar_path.exists():
-            avatar_bytes = await get_projectimg(f"https://a.ppy.sh/{owner_id}")
+            avatar_bytes = await asyncio.wait_for(get_projectimg(f"https://a.ppy.sh/{owner_id}"), timeout=4)
             with Image.open(avatar_bytes) as avatar:
                 avatar.convert("RGBA").save(avatar_path, "PNG")
         with Image.open(avatar_path) as avatar:
@@ -301,7 +306,7 @@ async def _team_icon_data(info: UnifiedUser) -> str | None:
     icon_path = team_cache_path / f"{info.team.id}.png"
     try:
         if not icon_path.exists():
-            icon_bytes = await get_projectimg(info.team.flag_url)
+            icon_bytes = await asyncio.wait_for(get_projectimg(info.team.flag_url), timeout=4)
             with Image.open(icon_bytes) as icon:
                 icon.convert("RGBA").save(icon_path, "PNG")
         with Image.open(icon_path) as icon:

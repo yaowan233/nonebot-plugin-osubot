@@ -1,3 +1,6 @@
+import asyncio
+from contextlib import asynccontextmanager
+from io import BytesIO
 from typing import Union
 
 from PIL import Image, UnidentifiedImageError
@@ -7,7 +10,45 @@ from ..exceptions import NetworkError
 from ..file import re_map, map_path, download_osu
 
 
-async def get_bg(mapid: Union[str, int], setid: int = None) -> Image.Image:
+@asynccontextmanager
+async def prefetch_background(mapid: int, setid: int):
+    """On a cold map, start ID-based mirrors while the caller validates the .osu file."""
+    if (map_path / str(setid) / f"{mapid}.osu").exists():
+        yield None
+        return
+    task = asyncio.create_task(get_map_bg(mapid, setid, None))
+    try:
+        yield task
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+async def _background_bytes(mapid, setid, cover, prefetch):
+    if prefetch is None:
+        return await get_map_bg(mapid, setid, cover)
+    if prefetch.done() and prefetch.exception() is None and prefetch.result():
+        return prefetch.result()
+
+    # The third mirror needs the filename from the now-validated beatmap.
+    named = asyncio.create_task(get_map_bg(mapid, setid, cover, named_only=True))
+    try:
+        for result in asyncio.as_completed((prefetch, named)):
+            try:
+                data = await result
+            except Exception:
+                continue
+            if data:
+                return data
+        return None
+    finally:
+        named.cancel()
+        await asyncio.gather(named, return_exceptions=True)
+
+
+async def get_bg(
+    mapid: Union[str, int], setid: int = None, prefetch: asyncio.Task[BytesIO | None] | None = None
+) -> Image.Image:
     if not setid:
         info = await osu_api("map", map_id=mapid)
         setid: int = info["beatmapset_id"]
@@ -25,7 +66,7 @@ async def get_bg(mapid: Union[str, int], setid: int = None) -> Image.Image:
     if cover_path.exists() and cover_path.stat().st_mtime_ns < osu.stat().st_mtime_ns:
         cover_path.unlink()
     if not cover_path.exists():
-        if bg := await get_map_bg(mapid, setid, cover):
+        if bg := await _background_bytes(mapid, setid, cover, prefetch):
             with open(cover_path, "wb") as f:
                 f.write(bg.getvalue())
         else:

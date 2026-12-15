@@ -139,3 +139,44 @@ async def test_cancelling_mirror_race_cleans_up_every_request(after_nonebot_init
         await task
 
     assert client.cancelled == 2
+
+
+@pytest.mark.asyncio
+async def test_repeated_403_stops_redundant_mirror_probes_temporarily(after_nonebot_init):
+    from nonebot_plugin_osubot.network.first_response import MirrorRacer
+
+    now = 10.0
+    denied = "https://denied.example"
+    good = "https://other.example/2"
+    calls = []
+
+    class FakeClient:
+        async def get(self, url, *, timeout):
+            calls.append(url)
+            if url.endswith("/missing"):
+                return _response(404, url)
+            if url.startswith(denied):
+                return _response(403, url)
+            await asyncio.sleep(0.01)
+            return _response(200, url)
+
+    async def get_client():
+        return FakeClient()
+
+    racer = MirrorRacer(get_client, hedge_delay=0, clock=lambda: now)
+    for index in (1, 2):
+        assert await racer.request([f"{denied}/{index}"]) is None
+    calls.clear()
+    assert (await racer.request([f"{denied}/3", good])).status_code == 200
+    assert calls == [good]
+
+    # A single required origin remains usable. Alternate mirrors can be probed again later.
+    assert await racer.request([f"{denied}/4"]) is None
+    assert calls[-1] == f"{denied}/4"
+    # If every healthy mirror fails, keep the last fallback available.
+    missing = "https://other.example/missing"
+    assert await racer.request([f"{denied}/other", missing]) is None
+    assert calls[-2:] == [missing, f"{denied}/other"]
+    now += 61
+    assert (await racer.request([f"{denied}/5", good])).status_code == 200
+    assert f"{denied}/5" in calls

@@ -7,6 +7,7 @@
 单独运行 test_profile_commands 可从模拟群消息计时到 OneBot 发送接口。
 需要真实 osu! API 凭据，绑定和发送端使用本地模拟，不会发出消息。
 设置 OSU_PROFILE_ROUNDS=40 可轮流测 5 条命令，单独统计预热后每条命令的 P50、P95 和最慢请求。
+加上 OSU_PROFILE_COLD=1 时每次请求隔离素材、谱面、资料和渲染缓存，保留进程及 HTTP 连接。
 
 对同一用户同一模式连跑 3 次：
   hot#1  热缓存第 1 次（含原生渲染器首次加载开销）
@@ -285,12 +286,40 @@ async def test_profile_map(app: App, monkeypatch):
     await run_once("hot")
 
 
+def _cold_card_cache(patch, directory):
+    """Give one query fresh content caches while keeping the bot running."""
+    from pathlib import Path
+    from nonebot_plugin_osubot import api, file, pp
+    from nonebot_plugin_osubot.draw import bp, card_theme, info, info_svg, map_render, score, svg_render, utils
+    from nonebot_plugin_osubot.info import bg
+
+    for name in ("map_path", "user_cache_path", "team_cache_path", "badge_cache_path"):
+        path = Path(directory) / name
+        path.mkdir()
+        for module in (file, bg, score, bp, info, map_render, utils):
+            if hasattr(module, name):
+                patch.setattr(module, name, path)
+    for name in ("_score_profiles", "map_cache", "beatmapset_cache"):
+        patch.setattr(api, name, {})
+    patch.setattr(svg_render, "_geometry_cache", {})
+    for func in (
+        pp._cal_stars_cached,
+        card_theme._ambient,
+        card_theme.stage_jpeg,
+        info_svg._profile_cover,
+        svg_render._fitted_background_jpeg,
+    ):
+        func.cache_clear()
+
+
 @pytest.mark.asyncio
 async def test_profile_commands(app: App, monkeypatch):
     """Profile real matcher, API, drawing and OneBot image export without contacting a chat."""
+    import asyncio
     import json
     import os
     from math import ceil
+    from tempfile import TemporaryDirectory
     from statistics import median
 
     import nonebot
@@ -316,6 +345,15 @@ async def test_profile_commands(app: App, monkeypatch):
             assets[name] = f"{sum(bool(row.get(field)) for row in rows)}/{len(rows)}"
         return await render_info(data)
 
+    render_list = bp_mod.render_bp_svg
+
+    async def count_list_assets(data):
+        rows = data["plays"]
+        assets["best_plays"] = f"{sum(bool(row.get('cover_data')) for row in rows)}/{len(rows)}"
+        assets["banner"] = int(bool(data["user"].get("banner")))
+        return await render_list(data)
+
+    monkeypatch.setattr(bp_mod, "render_bp_svg", count_list_assets)
     monkeypatch.setattr(info_mod, "render_info_svg", count_assets)
     for module, names in (
         (
@@ -331,7 +369,7 @@ async def test_profile_commands(app: App, monkeypatch):
                 "save_user_info_snapshot",
             ),
         ),
-        (bp_mod, ("get_user_info_data", "get_user_scores", "render_bp_svg")),
+        (bp_mod, ("get_user_info_data", "get_user_scores", "get_pfm_img", "ensure_osu_file", "render_bp_svg")),
         (map_mod, ("get_beatmapsets_info", "beatmap_background_data_uri", "cached_avatar_data_uri", "render_map_svg")),
     ):
         for name in names:
@@ -352,6 +390,7 @@ async def test_profile_commands(app: App, monkeypatch):
             return {"message_id": 1}
 
         _reset()
+        assets.clear()
         async with app.test_matcher(matcher) as ctx:
             bot = ctx.create_bot(base=Bot, adapter=adapter)
             monkeypatch.setattr(bot, "send", capture)
@@ -373,7 +412,7 @@ async def test_profile_commands(app: App, monkeypatch):
             )
         else:
             detail = "".join(f" {k}={v:.3f}x{_counts[k]}" for k, v in _timings.items())
-        if matcher is info:
+        if matcher in (info, pfm):
             detail += "".join(f" {k}={v}" for k, v in assets.items())
         print(f"OSU_PERF {command} {label} total={elapsed:.3f}s bytes={size}{detail}", flush=True)
         return elapsed
@@ -384,19 +423,42 @@ async def test_profile_commands(app: App, monkeypatch):
             if rounds < 20:
                 raise ValueError("P95 requires at least 20 rounds per command")
             commands = ((bp, "/bp 1"), (score, "/s"), (osu_map, "/map"), (info, "/info"), (pfm, "/pfm 1-5"))
+            cold = os.getenv("OSU_PROFILE_COLD") == "1"
             timings = {command: [] for _, command in commands}
-            for matcher, command in commands:
-                await measure(matcher, command, "first")
+            if not cold:
+                for matcher, command in commands:
+                    await measure(matcher, command, "first")
+            failures = 0
             for index in range(rounds):
                 for matcher, command in commands:
-                    timings[command].append(await measure(matcher, command, f"sample{index + 1}"))
+                    label = f"sample{index + 1}"
+                    if cold:
+                        with TemporaryDirectory() as directory, monkeypatch.context() as patch:
+                            _cold_card_cache(patch, directory)
+                            start = time.perf_counter()
+                            try:
+                                elapsed = await asyncio.wait_for(measure(matcher, command, label), timeout=25)
+                            except (Exception, pytest.fail.Exception) as error:
+                                print(
+                                    f"OSU_PERF {command} {label} failed={type(error).__name__}"
+                                    f" elapsed={time.perf_counter() - start:.3f}s",
+                                    flush=True,
+                                )
+                                failures += 1
+                                continue
+                    else:
+                        elapsed = await measure(matcher, command, label)
+                    timings[command].append(elapsed)
             timings["all"] = [elapsed for samples in timings.values() for elapsed in samples]
             for command, values in timings.items():
+                if not values:
+                    continue
                 p95 = sorted(values)[ceil(0.95 * len(values)) - 1]
                 print(
                     f"OSU_PERF {command} n={len(values)} p50={median(values):.3f}s"
                     f" p95={p95:.3f}s max={max(values):.3f}s"
                 )
+            assert not failures, f"{failures} command failures"
             return
         await measure(bp, "/bp 1", "first")
         for matcher, command in ((bp, "/bp 1"), (score, "/s")):

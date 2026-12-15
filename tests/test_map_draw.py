@@ -759,3 +759,14 @@ async def test_cached_full_background_never_requests_a_cover(monkeypatch):
     assert await map_render.card_background(2, 3, "cover") is image
     cover.assert_not_awaited()
     image.close()
+
+
+@pytest.mark.asyncio
+async def test_unavailable_mapper_portrait_does_not_fail_map_card(tmp_path, monkeypatch):
+    from unittest.mock import AsyncMock
+    from nonebot_plugin_osubot.draw import map_render
+
+    monkeypatch.setattr(map_render, "user_cache_path", tmp_path)
+    monkeypatch.setattr(map_render, "get_projectimg", AsyncMock(side_effect=TimeoutError("slow avatar")))
+    assert await map_render.cached_avatar_data_uri(12) is None
+    assert not (tmp_path / "12" / "mapper_avatar.jpg").exists()

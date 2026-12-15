@@ -505,6 +505,9 @@ async def test_score_calculation_and_cover_fetch_overlap(tmp_path, monkeypatch):
         await asyncio.wait_for(calculating.wait(), timeout=2)
         return "cover"
 
+    from nonebot_plugin_osubot.info import bg
+
+    monkeypatch.setattr(bg, "get_map_bg", AsyncMock(return_value=None))
     ensure = AsyncMock(return_value=tmp_path / "2.osu")
     monkeypatch.setattr(module, "ensure_osu_file", ensure)
     monkeypatch.setattr(module, "user_cache_path", tmp_path)
@@ -625,3 +628,40 @@ async def test_failed_score_lookup_stops_pending_profile_request(monkeypatch):
     with pytest.raises(NetworkError, match="no score"):
         await module.get_score_data(123, True, "osu", [], 456)
     assert stopped.is_set()
+
+
+@pytest.mark.asyncio
+async def test_missing_score_map_downloads_background_during_file_validation(tmp_path, monkeypatch):
+    import asyncio
+    from nonebot_plugin_osubot.draw import score
+    from nonebot_plugin_osubot.info import bg
+    from PIL import Image
+
+    fetching = asyncio.Event()
+    validated = asyncio.Event()
+    path = tmp_path / "1" / "2.osu"
+    path.parent.mkdir()
+
+    async def background(map_id, set_id, name):
+        assert (map_id, set_id, name) == (2, 1, None)
+        fetching.set()
+        await asyncio.wait_for(validated.wait(), 2)
+        stream = BytesIO()
+        Image.new("RGB", (80, 80), "red").save(stream, "JPEG")
+        return stream
+
+    async def ensure(*args):
+        await asyncio.wait_for(fetching.wait(), 2)
+        path.write_text('0,0,"bg.jpg",0,0', encoding="utf8")
+        validated.set()
+        return path
+
+    monkeypatch.setattr(bg, "map_path", tmp_path)
+    monkeypatch.setattr(bg, "get_map_bg", background)
+    monkeypatch.setattr(score, "ensure_osu_file", ensure)
+    monkeypatch.setattr(score, "cal_pp", lambda *_: object())
+    beatmap = SimpleNamespace(id=2, beatmapset_id=1, checksum="new")
+    row = SimpleNamespace(ruleset_id=0)
+    _, cover = await score._score_map_assets(row, beatmap, "osu")
+    assert cover.startswith("data:image/jpeg")
+    assert (path.parent / "bg.jpg").is_file()

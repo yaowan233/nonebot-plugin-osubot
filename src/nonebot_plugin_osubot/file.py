@@ -11,6 +11,7 @@ from nonebot.log import logger
 from .schema import Badge
 from .exceptions import NetworkError
 from .network import auto_retry
+from .network.manager import image_network_manager
 from .api import safe_async_get
 from .network.first_response import get_first_response
 
@@ -151,12 +152,17 @@ async def ensure_osu_file(set_id, map_id, checksum: str | None = None) -> Path:
     return downloaded
 
 
+@auto_retry
+async def _get_image(url: str):
+    return await image_network_manager.get(url)
+
+
 async def get_projectimg(url: str, *, timeout: float | None = None) -> BytesIO:
     if "avatar-guest.png" in url:
         url = "https://osu.ppy.sh/images/layout/avatar-guest.png"
     async with image_download_semaphore:
         # 排队等待空位不占用单次传输的超时额度。
-        req = await asyncio.wait_for(safe_async_get(url), timeout=timeout)
+        req = await asyncio.wait_for(_get_image(url), timeout=timeout)
     if not req or req.status_code >= 400:
         raise Exception("图片下载失败")
     data = req.read()
@@ -171,7 +177,7 @@ async def get_pfm_img(url: str, cache_path: Path) -> BytesIO:
         with cache_path.open("rb") as f:
             return BytesIO(f.read())
     async with image_download_semaphore:
-        req = await safe_async_get(url)
+        req = await _get_image(url)
     if not req or req.status_code >= 400:
         return BytesIO()
     image_data = req.content

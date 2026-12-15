@@ -50,7 +50,7 @@ async def remote_image_data_uri(url: str) -> str:
     return await asyncio.to_thread(_source_to_jpeg_data_uri, source)
 
 
-async def cached_avatar_data_uri(user_id: int) -> str:
+async def cached_avatar_data_uri(user_id: int) -> str | None:
     """Cache mapper avatars independently from the page renderer."""
     cache_path = user_cache_path / str(user_id) / "mapper_avatar.jpg"
     cache_path.parent.mkdir(parents=True, exist_ok=True)
@@ -59,7 +59,10 @@ async def cached_avatar_data_uri(user_id: int) -> str:
     score_avatar = cache_path.with_suffix(".png")
     if score_avatar.exists():
         return file_data_uri(score_avatar, "image/png")
-    result = await remote_image_data_uri(f"https://a.ppy.sh/{user_id}")
+    try:
+        result = await asyncio.wait_for(remote_image_data_uri(f"https://a.ppy.sh/{user_id}"), timeout=4)
+    except Exception:
+        return None
     try:
         _header, encoded = result.split(",", 1)
         temporary = cache_path.with_suffix(".tmp")
@@ -99,9 +102,9 @@ def _save_background_cache(image: Image.Image, cache_path: Path) -> None:
         temporary.unlink(missing_ok=True)
 
 
-async def card_background(map_id: int, set_id: int, fallback_url: str) -> Image.Image | str:
+async def card_background(map_id: int, set_id: int, fallback_url: str, prefetch=None) -> Image.Image | str:
     """Prefer the full image. A slow mirror can race the official cover for this card only."""
-    original = asyncio.create_task(get_bg(map_id, set_id))
+    original = asyncio.create_task(get_bg(map_id, set_id, prefetch))
     tasks = [original]
     try:
         done, _ = await asyncio.wait(tasks, timeout=_COVER_DELAY)
@@ -124,7 +127,7 @@ async def card_background(map_id: int, set_id: int, fallback_url: str) -> Image.
         await asyncio.gather(*tasks, return_exceptions=True)
 
 
-async def beatmap_background_data_uri(map_id: int, set_id: int, fallback_url: str) -> str:
+async def beatmap_background_data_uri(map_id: int, set_id: int, fallback_url: str, prefetch=None) -> str:
     set_path = map_path / str(set_id)
     cache_path = set_path / f"{map_id}.render-background.jpg"
     osu_path = set_path / f"{map_id}.osu"
@@ -135,7 +138,7 @@ async def beatmap_background_data_uri(map_id: int, set_id: int, fallback_url: st
         if _background_cache_current(cache_path, osu_path):
             return file_data_uri(cache_path, "image/jpeg")
         set_path.mkdir(parents=True, exist_ok=True)
-        image = await card_background(map_id, set_id, fallback_url)
+        image = await card_background(map_id, set_id, fallback_url, prefetch)
         if isinstance(image, str):
             # A cropped CDN cover must never replace the original in the map cache.
             return image

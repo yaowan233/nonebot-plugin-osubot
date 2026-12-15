@@ -13,7 +13,7 @@ from nonebot import get_plugin_config
 from httpx import HTTPError, Response, TimeoutException
 from typing_extensions import TypedDict
 
-from .network.manager import network_manager
+from .network.manager import image_network_manager, network_manager
 from .network.scheduler import ApiQueueFull, OsuApiScheduler
 from .schema.beatmapsets import BeatmapSets
 from .utils import FGM, extract_user_id
@@ -117,7 +117,8 @@ async def safe_async_get(
 
     async def operation() -> Response:
         client = await network_manager.get_client()
-        return await client.get(url, headers=headers, params=params)
+        # Interactive JSON reads can retry via the scheduler. Keep the longer timeout for file transfers.
+        return await client.get(url, headers=headers, params=params, timeout=8.0)
 
     try:
         return await osu_api_scheduler.request(operation)
@@ -132,7 +133,7 @@ async def safe_async_post(url, headers=None, data=None, json=None) -> Response |
 
 async def close_osu_api_network() -> None:
     await osu_api_scheduler.close()
-    await network_manager.close()
+    await asyncio.gather(network_manager.close(), image_network_manager.close())
 
 
 # ===========================================================================
@@ -1464,15 +1465,18 @@ async def search_beatmapsets(query: str) -> list[dict]:
     return results
 
 
-async def get_map_bg(mapid, sid, bg_name) -> BytesIO | None:
-    res = await get_first_response(
-        [
-            f"https://catboy.best/preview/background/{mapid}",
-            f"https://osu.direct/api/media/background/{mapid}",
-            f"https://dl.sayobot.cn/beatmaps/files/{sid}/{bg_name}",
-        ],
-        timeout=10.0,
-    )
+async def get_map_bg(mapid, sid, bg_name, *, named_only: bool = False) -> BytesIO | None:
+    urls = []
+    if not named_only:
+        urls.extend(
+            [
+                f"https://catboy.best/preview/background/{mapid}",
+                f"https://osu.direct/api/media/background/{mapid}",
+            ]
+        )
+    if bg_name:
+        urls.append(f"https://dl.sayobot.cn/beatmaps/files/{sid}/{bg_name}")
+    res = await get_first_response(urls, timeout=10.0)
     if res:
         return BytesIO(res.content)
     return None

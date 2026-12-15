@@ -60,7 +60,7 @@ async def test_image_downloads_use_shared_semaphore(file_module, tmp_path: Path)
 
     with (
         patch.object(file_module, "image_download_semaphore", semaphore),
-        patch.object(file_module, "safe_async_get", new=AsyncMock(return_value=response)),
+        patch.object(file_module.image_network_manager, "get", new=AsyncMock(return_value=response)),
     ):
         image = await file_module.get_pfm_img("https://example.com/image.png", tmp_path / "image.png")
 
@@ -176,3 +176,50 @@ async def test_background_cache_refreshes_only_after_beatmap_revision(after_none
     download.assert_awaited_once()
     assert refreshed.getpixel((0, 0))[2] > refreshed.getpixel((0, 0))[0]
     refreshed.close()
+
+
+@pytest.mark.asyncio
+async def test_existing_map_skips_speculative_background_fetch(tmp_path, monkeypatch):
+    from nonebot_plugin_osubot.info import bg
+
+    folder = tmp_path / "1"
+    folder.mkdir()
+    (folder / "2.osu").touch()
+    monkeypatch.setattr(bg, "map_path", tmp_path)
+    download = AsyncMock()
+    monkeypatch.setattr(bg, "get_map_bg", download)
+    async with bg.prefetch_background(2, 1) as early:
+        assert early is None
+    download.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_filename_mirror_can_win_and_pending_mirrors_are_cancelled(tmp_path, monkeypatch):
+    import asyncio
+    from nonebot_plugin_osubot.info import bg
+
+    started, stopped = asyncio.Event(), asyncio.Event()
+    folder = tmp_path / "1"
+    folder.mkdir()
+
+    async def fetch(map_id, set_id, name, *, named_only=False):
+        if named_only:
+            assert name == "bg.jpg"
+            return _jpeg_bytes("red")
+        assert name is None
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            stopped.set()
+
+    monkeypatch.setattr(bg, "get_map_bg", fetch)
+    monkeypatch.setattr(bg, "map_path", tmp_path)
+    async with bg.prefetch_background(2, 1) as early:
+        await asyncio.wait_for(started.wait(), 1)
+        (folder / "2.osu").write_text('0,0,"bg.jpg",0,0', encoding="utf8")
+        image = await asyncio.wait_for(bg.get_bg(2, 1, early), 1)
+        assert image.getpixel((0, 0))[0] > 200
+        image.close()
+    assert stopped.is_set()
+    assert (folder / "bg.jpg").is_file()

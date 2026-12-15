@@ -11,6 +11,7 @@ from ..pp import cal_map_stars, get_osu_calculator, performance_components
 from ..api import get_beatmapsets_info, osu_api
 from ..beatmap_stats_moder import with_mods
 from ..file import ensure_osu_file
+from ..info.bg import prefetch_background
 from ..performance import (
     PerformanceReport,
     PerformanceScenario,
@@ -270,15 +271,17 @@ async def draw_map_info(
             return None
 
     async def prepare_map():
-        path = await ensure_osu_file(api_map.beatmapset_id, mapid, api_map.checksum)
-        calculation, cover = await gather_or_cancel(
-            asyncio.to_thread(_calculate_map, path, mode, mod_names),
-            beatmap_background_data_uri(
-                api_map.id,
-                api_map.beatmapset_id,
-                f"https://assets.ppy.sh/beatmaps/{api_map.beatmapset_id}/covers/cover@2x.jpg",
-            ),
-        )
+        async with prefetch_background(api_map.id, api_map.beatmapset_id) as prefetch:
+            path = await ensure_osu_file(api_map.beatmapset_id, mapid, api_map.checksum)
+            calculation, cover = await gather_or_cancel(
+                asyncio.to_thread(_calculate_map, path, mode, mod_names),
+                beatmap_background_data_uri(
+                    api_map.id,
+                    api_map.beatmapset_id,
+                    f"https://assets.ppy.sh/beatmaps/{api_map.beatmapset_id}/covers/cover@2x.jpg",
+                    prefetch,
+                ),
+            )
         return path, calculation, cover
 
     full_beatmapset, avatar, prepared = await gather_or_cancel(

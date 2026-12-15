@@ -220,3 +220,76 @@ async def test_concurrent_header_requests_share_one_token_refresh(monkeypatch):
 
     assert calls == 1
     assert {item["Authorization"] for item in headers} == {"Bearer shared-token"}
+
+
+@pytest.mark.asyncio
+async def test_shared_client_negotiates_http2_with_http1_fallback(monkeypatch):
+    from unittest.mock import Mock
+    from nonebot_plugin_osubot.network import manager
+
+    create = Mock()
+    monkeypatch.setattr(manager, "AsyncClient", create)
+    network = manager.NetworkManager()
+    first, second = await asyncio.gather(network.get_client(), network.get_client())
+    assert first is second
+    create.assert_called_once()
+    assert create.call_args.kwargs["http2"] is True
+    assert create.call_args.kwargs.get("http1", True)
+
+
+@pytest.mark.asyncio
+async def test_official_json_read_has_shorter_timeout_than_file_downloads(monkeypatch):
+    from unittest.mock import AsyncMock
+    from nonebot_plugin_osubot import api
+
+    async def schedule(operation):
+        return await operation()
+
+    client = AsyncMock()
+    monkeypatch.setattr(api.network_manager, "get_client", AsyncMock(return_value=client))
+    monkeypatch.setattr(api.osu_api_scheduler, "request", schedule)
+    await api.safe_async_get("https://osu.ppy.sh/api/v2/beatmaps/1")
+    assert client.get.await_args.kwargs["timeout"] == 8.0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancel", [True, False])
+async def test_stalled_image_pool_recovers_without_closing_other_downloads(monkeypatch, cancel):
+    from unittest.mock import AsyncMock, Mock
+    from nonebot_plugin_osubot.network import manager
+
+    started = asyncio.Event()
+    waiting = asyncio.Event()
+    release = asyncio.Event()
+
+    async def get(url, **kwargs):
+        if url == "normal":
+            started.set()
+            await release.wait()
+            return "complete"
+        if cancel:
+            waiting.set()
+            await asyncio.Event().wait()
+        raise httpx.ReadTimeout("image stalled")
+
+    old = AsyncMock()
+    old.get.side_effect = get
+    fresh = AsyncMock()
+    fresh.get.return_value = "recovered"
+    monkeypatch.setattr(manager, "AsyncClient", Mock(side_effect=[old, fresh]))
+    pool = manager.ImageNetworkManager()
+    normal = asyncio.create_task(pool.get("normal"))
+    await asyncio.wait_for(started.wait(), 1)
+    stalled = asyncio.create_task(pool.get("stalled"))
+    if cancel:
+        await asyncio.wait_for(waiting.wait(), 1)
+        stalled.cancel()
+    with pytest.raises(asyncio.CancelledError if cancel else httpx.ReadTimeout):
+        await stalled
+    assert await pool.get("next") == "recovered"
+    old.aclose.assert_not_awaited()
+    release.set()
+    assert await normal == "complete"
+    old.aclose.assert_awaited_once()
+    await pool.close()
+    fresh.aclose.assert_awaited_once()
