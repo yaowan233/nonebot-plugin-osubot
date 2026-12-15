@@ -118,7 +118,7 @@ async def draw_score_history(
     osu_path = map_path / str(beatmap.beatmapset_id) / f"{map_id}.osu"
     cover_path = map_path / str(beatmap.beatmapset_id) / "cover.jpg"
     info, *_ = await asyncio.gather(
-        get_user_info_data(uid, mode, source),
+        get_user_info_data(uid, mode, source, use_score_cache=True),
         get_pfm_img(beatmap.beatmapset.covers.cover, cover_path),
         ensure_osu_file(beatmap.beatmapset_id, map_id, beatmap.checksum),
     )

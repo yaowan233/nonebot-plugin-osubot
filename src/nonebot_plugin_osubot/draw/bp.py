@@ -96,7 +96,7 @@ async def draw_bp(
     *,
     single_if_unique: bool = False,
 ) -> BytesIO | tuple[BytesIO, UnifiedScore]:
-    info_task = asyncio.create_task(get_user_info_data(uid, mode, source))
+    info_task = asyncio.create_task(get_user_info_data(uid, mode, source, use_score_cache=True))
     try:
         scores, selected = await select_bp_scores(
             project,
@@ -367,7 +367,7 @@ async def draw_pfm(
     ]
     resources = [asyncio.gather(*cover_tasks), _gather_optional_osu_files(osu_tasks)]
     if info is None:
-        info, *_ = await asyncio.gather(get_user_info_data(uid, mode, source), *resources)
+        info, *_ = await asyncio.gather(get_user_info_data(uid, mode, source, use_score_cache=True), *resources)
         resources = []
     avatar_data, team_data, banner, *_ = await asyncio.gather(
         _player_avatar_data_uri(info, source),

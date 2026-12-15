@@ -46,7 +46,7 @@ api = "https://osu.ppy.sh/api/v2"
 cache = ExpiringDict(max_len=1, max_age_seconds=86400)
 # 谱面元信息变化极少，缓存 1 小时避免每次出图都重新请求
 map_cache = ExpiringDict(max_len=500, max_age_seconds=3600)
-# 仅供连续查分复用玩家资料，游玩记录和成绩图仍逐次生成。
+# 只有查分可以读缓存。主动查询资料始终取最新值，并刷新对应的查分缓存。
 _score_profiles = ExpiringDict(max_len=128, max_age_seconds=15)
 # 谱面搜索结果短暂缓存，减少 AI 连续澄清/查询时重复访问官方 API。
 beatmap_search_cache = ExpiringDict(max_len=100, max_age_seconds=300)
@@ -631,16 +631,14 @@ async def get_user_info_data(
 ) -> UnifiedUser:
     server = get_server(source)
     parsed_mode = server.parse_mode(mode)
-    profile_key = (server.id, uid, parsed_mode.key) if use_score_cache else None
-    if profile_key is not None:
-        cached = _score_profiles.get(profile_key)
+    if use_score_cache:
+        cached = _score_profiles.get((server.id, uid, parsed_mode.key))
         if cached is not None:
             return cached
     user = await server.get_user(uid, parsed_mode)
     if update_snapshot:
         await save_user_info_snapshot(user, mode, source)
-    if profile_key is not None:
-        _score_profiles[profile_key] = user
+    _score_profiles[server.id, user.id, parsed_mode.key] = user
     return user
 
 

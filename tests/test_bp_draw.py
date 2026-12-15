@@ -103,7 +103,7 @@ async def test_draw_bp_fetches_user_and_scores_concurrently():
     info_started = asyncio.Event()
     info = object()
 
-    async def get_info(*_args):
+    async def get_info(*_args, **_kwargs):
         info_started.set()
         return info
 
@@ -418,3 +418,23 @@ async def test_search_uses_mod_adjusted_attributes_and_preserves_original_ranks(
     assert beatmap.stars == 5.2
     assert beatmap.bpm == 180
     assert beatmap.total_length == 240
+
+
+@pytest.mark.asyncio
+async def test_bp_list_reuses_score_profile_but_refetches_scores(monkeypatch):
+    from nonebot_plugin_osubot import api
+    from nonebot_plugin_osubot.draw import bp
+
+    monkeypatch.setattr(api, "_score_profiles", {})
+    profile = AsyncMock(return_value=SimpleNamespace(id=12546))
+    monkeypatch.setattr(api.get_server("osu"), "get_user", profile)
+    monkeypatch.setattr(api, "save_user_info_snapshot", AsyncMock())
+    scores = AsyncMock(return_value=[_score()])
+    monkeypatch.setattr(bp, "get_user_scores", scores)
+    monkeypatch.setattr(bp, "cal_score_info", lambda _, row, __: row)
+    monkeypatch.setattr(bp, "draw_pfm", AsyncMock(return_value=BytesIO(b"image")))
+
+    for _ in range(2):
+        await bp.draw_bp("bp", 12546, True, "osu", [], 1, 5, 0, [], "osu")
+    assert scores.await_count == 2
+    assert profile.await_count == 1

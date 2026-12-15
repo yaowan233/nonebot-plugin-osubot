@@ -3,6 +3,7 @@
 import asyncio
 import base64
 import html
+import hashlib
 import mimetypes
 import re
 import threading
@@ -13,6 +14,7 @@ from functools import lru_cache
 
 from PIL import Image, ImageChops, ImageColor, ImageDraw, ImageFilter, ImageFont, ImageOps
 from resvg_py import svg_to_bytes
+from expiringdict import ExpiringDict
 
 
 FONT_PATH = Path(__file__).parent.parent / "osufile" / "fonts" / "Torus Regular.otf"
@@ -179,6 +181,28 @@ def thumbnail_data_uri(
     return _thumbnail_data_uri(path.resolve(), stat.st_mtime_ns, stat.st_size, max_width, max_height, quality)
 
 
+# Cache only the lossless geometry layer, never the final text, background or JPEG.
+# Keying by the entire serialized geometry also covers inline artwork and graph changes.
+_geometry_cache = ExpiringDict(max_len=12, max_age_seconds=120)
+
+
+def _rasterize_geometry(svg: str, width: int, height: int, image_rendering: str) -> bytes:
+    key = (hashlib.sha256(svg.encode()).digest(), width, height, image_rendering)
+    cached = _geometry_cache.get(key)
+    if cached is not None:
+        return cached
+    png = svg_to_bytes(
+        svg_string=svg,
+        width=width,
+        height=height,
+        skip_system_fonts=True,
+        image_rendering=image_rendering,
+    )
+    if len(png) <= 2 * 1024 * 1024:
+        _geometry_cache[key] = png
+    return png
+
+
 def render_svg_jpeg(
     svg: str,
     *,
@@ -220,13 +244,7 @@ def render_svg_jpeg(
             )
             parent.remove(child)
     geometry_svg = ElementTree.tostring(root, encoding="unicode")
-    png = svg_to_bytes(
-        svg_string=geometry_svg,
-        width=width,
-        height=height,
-        skip_system_fonts=True,
-        image_rendering=image_rendering,
-    )
+    png = _rasterize_geometry(geometry_svg, width, height, image_rendering)
     result = BytesIO()
     with Image.open(BytesIO(png)) as image:
         geometry = image.convert("RGBA")

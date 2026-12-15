@@ -7,7 +7,6 @@ from functools import lru_cache
 
 from PIL import Image
 
-from ..info import get_bg
 from ..utils import FGM, NGM, normalize_map_mode
 from ..mods import get_mods_list, get_speed_change_label
 from ..exceptions import NetworkError
@@ -25,6 +24,7 @@ from .utils import (
     gather_or_cancel,
     open_user_icon,
 )
+from .map_render import card_background
 from .score_svg import render_score_svg
 
 
@@ -255,10 +255,13 @@ def _png_file_data_uri(path: Path) -> str:
 
 async def _cover_data_uri(map_id: int, set_id: int) -> str:
     try:
-        cover_image = await get_bg(map_id, set_id)
-        cover = await asyncio.to_thread(_image_data_uri, cover_image, "JPEG", (1600, 1000))
-        cover_image.close()
-        return cover
+        cover = await card_background(map_id, set_id, f"https://assets.ppy.sh/beatmaps/{set_id}/covers/cover@2x.jpg")
+        if isinstance(cover, str):
+            return cover
+        try:
+            return await asyncio.to_thread(_image_data_uri, cover, "JPEG", (1600, 1000))
+        finally:
+            cover.close()
     except Exception:
         return _image_data_uri(Image.new("RGB", (640, 360), (9, 18, 29)), "JPEG", (720, 450))
 

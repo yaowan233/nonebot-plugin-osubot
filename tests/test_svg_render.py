@@ -386,3 +386,27 @@ def test_ctb_score_judgement_labels_and_counts_fit(counts):
         label_end = float(label.attrib["x"]) + width(label)
         value_start = float(value.attrib["x"]) - width(value)
         assert value_start - label_end >= 8, row["label"]
+
+
+def test_repeated_card_rasterizes_identical_shapes_once_but_repaints_live_text(monkeypatch):
+    from unittest.mock import Mock
+    from nonebot_plugin_osubot.draw import svg_render
+
+    rasterize = Mock(wraps=svg_render.svg_to_bytes)
+    monkeypatch.setattr(svg_render, "svg_to_bytes", rasterize)
+
+    def render(score, color, width=173):
+        svg = (
+            '<svg xmlns="http://www.w3.org/2000/svg" width="173" height="67">'
+            f'<rect width="173" height="67" fill="{color}"/>'
+            f'<text x="5" y="45" font-size="30" fill="white">{score}</text></svg>'
+        )
+        return svg_render.render_svg_jpeg(svg, width=width, height=67).getvalue()
+
+    images = [render(score, "#045570") for score in range(20)]
+    assert len(set(images)) == 20
+    assert rasterize.call_count == 1
+    different = render(19, "#af2342")
+    assert different != images[-1]
+    render(19, "#af2342", width=174)
+    assert rasterize.call_count == 3

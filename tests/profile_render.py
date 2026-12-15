@@ -6,6 +6,7 @@
 
 单独运行 test_profile_commands 可从模拟群消息计时到 OneBot 发送接口。
 需要真实 osu! API 凭据，绑定和发送端使用本地模拟，不会发出消息。
+设置 OSU_PROFILE_ROUNDS=40 可轮流测 5 条命令，单独统计预热后每条命令的 P50、P95 和最慢请求。
 
 对同一用户同一模式连跑 3 次：
   hot#1  热缓存第 1 次（含原生渲染器首次加载开销）
@@ -74,7 +75,7 @@ def _install_instrumentation(monkeypatch):
         "get_user_info_data",
         "osu_api",
         "ensure_osu_file",
-        "get_bg",
+        "card_background",
         "open_user_icon",
         "get_projectimg",
         "_owner_avatar_data",
@@ -97,7 +98,7 @@ def _install_instrumentation(monkeypatch):
 
 _GROUPS = [
     ("网络 API", ["get_user_scores", "get_user_info_data", "osu_api", "ensure_osu_file"]),
-    ("资源下载/读取", ["get_projectimg", "get_bg", "open_user_icon", "_owner_avatar_data", "_team_icon_data"]),
+    ("资源下载/读取", ["get_projectimg", "card_background", "open_user_icon", "_owner_avatar_data", "_team_icon_data"]),
     ("PP 计算", ["cal_pp", "OsuCalculator.calculate"]),
     ("原生 SVG 出图", ["render_score_svg"]),
     ("骨架", ["draw_score_pic", "render_score_template", "cal_score_info"]),
@@ -288,6 +289,8 @@ async def test_profile_map(app: App, monkeypatch):
 async def test_profile_commands(app: App, monkeypatch):
     """Profile real matcher, API, drawing and OneBot image export without contacting a chat."""
     import json
+    import os
+    from math import ceil
     from statistics import median
 
     import nonebot
@@ -300,6 +303,7 @@ async def test_profile_commands(app: App, monkeypatch):
     from nonebot_plugin_osubot.matcher.score import score
 
     import nonebot_plugin_osubot.draw.info as info_mod
+    import nonebot_plugin_osubot.draw.bp as bp_mod
     import nonebot_plugin_osubot.draw.map as map_mod
 
     _install_instrumentation(monkeypatch)
@@ -327,6 +331,7 @@ async def test_profile_commands(app: App, monkeypatch):
                 "save_user_info_snapshot",
             ),
         ),
+        (bp_mod, ("get_user_info_data", "get_user_scores", "render_bp_svg")),
         (map_mod, ("get_beatmapsets_info", "beatmap_background_data_uri", "cached_avatar_data_uri", "render_map_svg")),
     ):
         for name in names:
@@ -363,16 +368,36 @@ async def test_profile_commands(app: App, monkeypatch):
             detail = (
                 f" user={_timings['get_user_info_data']:.3f} scores={scores_time:.3f}"
                 f" map={_timings['osu_api']:.3f} file={_timings['ensure_osu_file']:.3f}"
-                f" pp={_timings['cal_pp']:.3f} bg={_timings['get_bg']:.3f} svg={_timings['render_score_svg']:.3f}"
+                f" pp={_timings['cal_pp']:.3f} bg={_timings['card_background']:.3f}"
+                f" svg={_timings['render_score_svg']:.3f}"
             )
-        elif matcher in (info, osu_map):
+        else:
             detail = "".join(f" {k}={v:.3f}x{_counts[k]}" for k, v in _timings.items())
         if matcher is info:
             detail += "".join(f" {k}={v}" for k, v in assets.items())
-        print(f"OSU_PERF {command} {label} total={elapsed:.3f}s bytes={size}{detail}")
+        print(f"OSU_PERF {command} {label} total={elapsed:.3f}s bytes={size}{detail}", flush=True)
         return elapsed
 
     with patch_session("nonebot_plugin_osubot.matcher.utils", session):
+        rounds = int(os.getenv("OSU_PROFILE_ROUNDS", "0"))
+        if rounds:
+            if rounds < 20:
+                raise ValueError("P95 requires at least 20 rounds per command")
+            commands = ((bp, "/bp 1"), (score, "/s"), (osu_map, "/map"), (info, "/info"), (pfm, "/pfm 1-5"))
+            timings = {command: [] for _, command in commands}
+            for matcher, command in commands:
+                await measure(matcher, command, "first")
+            for index in range(rounds):
+                for matcher, command in commands:
+                    timings[command].append(await measure(matcher, command, f"sample{index + 1}"))
+            timings["all"] = [elapsed for samples in timings.values() for elapsed in samples]
+            for command, values in timings.items():
+                p95 = sorted(values)[ceil(0.95 * len(values)) - 1]
+                print(
+                    f"OSU_PERF {command} n={len(values)} p50={median(values):.3f}s"
+                    f" p95={p95:.3f}s max={max(values):.3f}s"
+                )
+            return
         await measure(bp, "/bp 1", "first")
         for matcher, command in ((bp, "/bp 1"), (score, "/s")):
             samples = [await measure(matcher, command, f"warm{i}") for i in range(1, 4)]

@@ -694,3 +694,68 @@ async def test_score_and_map_reuse_mapper_avatar(tmp_path, monkeypatch, first):
     for draw in draws if first == "score" else reversed(draws):
         assert (await draw(42)).startswith("data:image/")
     download.assert_awaited_once_with("https://a.ppy.sh/42")
+
+
+@pytest.mark.asyncio
+async def test_slow_map_background_uses_official_cover_without_overwriting_full_image(tmp_path, monkeypatch):
+    import asyncio
+    from io import BytesIO
+    from unittest.mock import AsyncMock
+    from nonebot_plugin_osubot.draw import map_render
+
+    stopped = asyncio.Event()
+
+    async def stalled(*args):
+        try:
+            await asyncio.Event().wait()
+        finally:
+            stopped.set()
+
+    cover = BytesIO()
+    Image.new("RGB", (80, 40), "blue").save(cover, "JPEG")
+    cover.seek(0)
+    monkeypatch.setattr(map_render, "map_path", tmp_path)
+    monkeypatch.setattr(map_render, "get_bg", stalled)
+    monkeypatch.setattr(map_render, "get_projectimg", AsyncMock(return_value=cover))
+    monkeypatch.setattr(map_render, "_COVER_DELAY", 0.01, raising=False)
+    uri = await asyncio.wait_for(map_render.beatmap_background_data_uri(2, 3, "https://example.org/cover"), 1)
+    assert uri.startswith("data:image/jpeg")
+    assert stopped.is_set()
+    assert not (tmp_path / "3" / "2.render-background.jpg").exists()
+
+
+@pytest.mark.asyncio
+async def test_background_keeps_original_when_delayed_cover_fails(monkeypatch):
+    import asyncio
+    from nonebot_plugin_osubot.draw import map_render
+
+    attempted = asyncio.Event()
+    image = Image.new("RGB", (32, 16), "blue")
+
+    async def original(*args):
+        await attempted.wait()
+        return image
+
+    async def unavailable(url):
+        attempted.set()
+        raise OSError("offline")
+
+    monkeypatch.setattr(map_render, "_COVER_DELAY", 0)
+    monkeypatch.setattr(map_render, "get_bg", original)
+    monkeypatch.setattr(map_render, "remote_image_data_uri", unavailable)
+    assert await asyncio.wait_for(map_render.card_background(2, 3, "cover"), 1) is image
+    image.close()
+
+
+@pytest.mark.asyncio
+async def test_cached_full_background_never_requests_a_cover(monkeypatch):
+    from unittest.mock import AsyncMock
+    from nonebot_plugin_osubot.draw import map_render
+
+    image = Image.new("RGB", (32, 16), "blue")
+    cover = AsyncMock()
+    monkeypatch.setattr(map_render, "get_bg", AsyncMock(return_value=image))
+    monkeypatch.setattr(map_render, "remote_image_data_uri", cover)
+    assert await map_render.card_background(2, 3, "cover") is image
+    cover.assert_not_awaited()
+    image.close()
