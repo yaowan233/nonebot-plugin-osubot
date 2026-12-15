@@ -210,3 +210,65 @@ async def test_rate_limited_mirror_stays_paused_across_map_downloads(after_noneb
     assert calls == [f"{limited}/1", good]
     now += 1
     assert (await racer.request([f"{limited}/3"])).status_code == 200
+
+
+@pytest.fixture
+def mirror_client(after_nonebot_init, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from nonebot_plugin_osubot.network.first_response import mirror_racer
+
+    client = AsyncMock()
+    monkeypatch.setattr(mirror_racer, "_client_provider", AsyncMock(return_value=client))
+    monkeypatch.setattr(mirror_racer, "_health", {})
+    return client
+
+
+@pytest.mark.asyncio
+async def test_named_background_prefers_sayobot_even_after_fast_map_download(mirror_client):
+    from nonebot_plugin_osubot.api import get_map_bg
+    from nonebot_plugin_osubot.network.first_response import get_first_response
+
+    mirror_client.get.return_value = httpx.Response(200, content=b"image")
+    await get_first_response(["https://osu.direct/api/osu/2"])
+    mirror_client.get.reset_mock()
+
+    result = await get_map_bg(2, 1, "bg #1.jpg")
+
+    assert result.getvalue() == b"image"
+    mirror_client.get.assert_awaited_once_with("https://dl.sayobot.cn/beatmaps/files/1/bg%20%231.jpg", timeout=10.0)
+
+
+@pytest.mark.asyncio
+async def test_id_prefetch_uses_osu_direct_without_racing_catboy(mirror_client, monkeypatch):
+    from nonebot_plugin_osubot.api import get_map_bg
+    from nonebot_plugin_osubot.network.first_response import mirror_racer
+
+    async def download(url, *, timeout):
+        await asyncio.sleep(0.01)
+        return _response(200, url)
+
+    monkeypatch.setattr(mirror_racer, "_hedge_delay", 0)
+    mirror_client.get.side_effect = download
+    assert await get_map_bg(2, 1, None)
+    mirror_client.get.assert_awaited_once_with("https://osu.direct/api/media/background/2", timeout=10.0)
+
+
+@pytest.mark.asyncio
+async def test_background_falls_back_in_order_and_obeys_retry_after(mirror_client):
+    from nonebot_plugin_osubot.api import get_map_bg
+
+    mirror_client.get.side_effect = [
+        httpx.Response(429, headers={"Retry-After": "60"}),
+        httpx.Response(404),
+        httpx.Response(200, content=b"fallback"),
+        httpx.Response(200, content=b"direct"),
+    ]
+    assert (await get_map_bg(2, 1, "bg.jpg")).getvalue() == b"fallback"
+    assert (await get_map_bg(3, 1, "bg.jpg")).getvalue() == b"direct"
+    assert [call.args[0] for call in mirror_client.get.await_args_list] == [
+        "https://dl.sayobot.cn/beatmaps/files/1/bg.jpg",
+        "https://osu.direct/api/media/background/2",
+        "https://catboy.best/preview/background/2",
+        "https://osu.direct/api/media/background/3",
+    ]

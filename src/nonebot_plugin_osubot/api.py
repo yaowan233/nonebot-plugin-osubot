@@ -1467,15 +1467,15 @@ async def search_beatmapsets(query: str) -> list[dict]:
 
 async def get_map_bg(mapid, sid, bg_name, *, named_only: bool = False) -> BytesIO | None:
     urls = []
+    if bg_name:
+        urls.append(f"https://dl.sayobot.cn/beatmaps/files/{sid}/{quote(bg_name, safe='')}")
     if not named_only:
         urls.extend(
             [
-                f"https://catboy.best/preview/background/{mapid}",
                 f"https://osu.direct/api/media/background/{mapid}",
+                f"https://catboy.best/preview/background/{mapid}",
             ]
         )
-    if bg_name:
-        urls.append(f"https://dl.sayobot.cn/beatmaps/files/{sid}/{bg_name}")
     res = await get_first_response(urls, timeout=10.0)
     if res:
         return BytesIO(res.content)

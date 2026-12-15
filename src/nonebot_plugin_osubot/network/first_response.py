@@ -46,10 +46,14 @@ class MirrorRacer:
         *,
         hedge_delay: float = 0.15,
         clock: Callable[[], float] = monotonic,
+        preferred_hosts: Sequence[str] = (),
+        fallback_hosts: Sequence[str] = (),
     ):
         self._client_provider = client_provider
         self._hedge_delay = max(0.0, hedge_delay)
         self._clock = clock
+        self._preferred_hosts = frozenset(preferred_hosts)
+        self._fallback_hosts = frozenset(fallback_hosts)
         self._health: dict[str, _MirrorHealth] = {}
 
     async def request(self, urls: Sequence[str], *, timeout: float = 10.0) -> httpx.Response | None:
@@ -127,14 +131,19 @@ class MirrorRacer:
 
     def _ordered_urls(self, urls: Sequence[str]) -> tuple[list[str], list[str]]:
         now = self._clock()
-        active, deferred = [], []
+        preferred, active, deferred, fallback = [], [], [], []
         for url in sorted(dict.fromkeys(urls), key=self._rank):
+            host = urlsplit(url).hostname
             health = self._health.get(self._origin(url))
-            if health and health.skip_until > now:
+            if host in self._fallback_hosts:
+                fallback.append(url)
+            elif health and health.skip_until > now:
                 deferred.append(url)
+            elif host in self._preferred_hosts:
+                preferred.append(url)
             else:
                 active.append(url)
-        return active, deferred
+        return preferred + active, deferred + fallback
 
     def _rank(self, url: str) -> tuple[float, float]:
         health = self._health.get(self._origin(url))
@@ -165,7 +174,11 @@ class MirrorRacer:
         return f"{parsed.scheme}://{parsed.netloc}".casefold()
 
 
-mirror_racer = MirrorRacer(network_manager.get_client)
+mirror_racer = MirrorRacer(
+    network_manager.get_client,
+    preferred_hosts=("dl.sayobot.cn",),
+    fallback_hosts=("catboy.best",),
+)
 
 
 async def get_first_response(urls: list[str], timeout: float = 10.0) -> httpx.Response | None:
