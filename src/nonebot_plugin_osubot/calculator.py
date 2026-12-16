@@ -3,8 +3,10 @@
 import json
 import threading
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 
+from nonebot.log import logger
 from osu_tools import OsuCalculator
 
 from .beatmap_validation import validate_beatmap
@@ -34,9 +36,12 @@ class CachedOsuCalculator(OsuCalculator):
     def __init__(self):
         self._calculation_lock = threading.RLock()
         self._reading_at: float | None = None
+        self._include_map_attributes = False
+        # osu-tools reuses the prepared .NET objects for each file revision and mod configuration.
+        self._score_attributes = lru_cache(maxsize=16)(self._playable_attributes)
         super().__init__(prepared_cache_size=128, max_workers=1)
 
-    def calculate_many(self, requests, *, reading_at: float | None = None):
+    def calculate_many(self, requests, *, reading_at: float | None = None, include_map_attributes: bool = False):
         requests = list(requests)
         checked = set()
         for request in requests:
@@ -48,10 +53,12 @@ class CachedOsuCalculator(OsuCalculator):
         with self._calculation_lock:
             # Only the highlighted map result needs the extra standard-mode calculation.
             self._reading_at = reading_at
+            self._include_map_attributes = include_map_attributes
             try:
                 results = super().calculate_many(requests)
             finally:
                 self._reading_at = None
+                self._include_map_attributes = False
             for result in results:
                 if not result.is_success:
                     raise ValueError(result.error)
@@ -93,6 +100,13 @@ class CachedOsuCalculator(OsuCalculator):
         result = super()._calculate_prepared(**kwargs)
         result.pp_difficulty = 0.0
         result.pp_reading = 0.0
+        if self._include_map_attributes:
+            try:
+                result.map_attributes = self._score_attributes(
+                    kwargs["mode"], kwargs["beatmap"], kwargs["working_beatmap"], kwargs["csharp_mods"]
+                )
+            except Exception as exc:
+                logger.debug("成绩图物件参数不可用: {}", exc)
         if kwargs["mode"] not in {1, 3} and not (kwargs["mode"] == 0 and kwargs["acc"] == self._reading_at):
             return result
         # The public wrapper omits Difficulty and Reading. Reuse the same
@@ -110,6 +124,7 @@ class CachedOsuCalculator(OsuCalculator):
         attributes = kwargs["ruleset"].CreatePerformanceCalculator().Calculate(score, kwargs["diff_attr"])
         result.pp_difficulty = float(getattr(attributes, "Difficulty", 0.0))
         result.pp_reading = float(getattr(attributes, "Reading", 0.0))
+        result.effective_miss_count = getattr(attributes, "EffectiveMissCount", None)
         return result
 
     def map_attributes(self, path, mode, mods=()):
@@ -117,47 +132,50 @@ class CachedOsuCalculator(OsuCalculator):
         with self._calculation_lock:
             ruleset = self.rulesets[mode]
             beatmap, working, _ = self._load_working_beatmap(str(Path(path).resolve()), ruleset)
-            playable = working.GetPlayableBeatmap(ruleset.RulesetInfo, self._parse_mods(list(mods), ruleset))
-            # Read the modded ruleset's actual geometry and Great window before
-            # clock scaling. Spinners, drum rolls and banana showers have no such window.
-            names = []
-            sample = None
-            for obj in playable.HitObjects:
-                name = str(obj.GetType().Name)
-                names.append(name)
-                if sample is not None:
-                    continue
-                if name == "Slider":
-                    sample = obj.HeadCircle
-                elif name == "HoldNote":
-                    sample = obj.Head
-                elif name in {"HitCircle", "Hit", "Fruit", "JuiceStream", "Note"}:
-                    sample = obj
-            radius = getattr(sample, "Radius", None)
-            if mode == 2 and sample is not None:
-                radius = sample.OBJECT_RADIUS * sample.Scale
-            windows = getattr(sample, "HitWindows", None)
-            great = windows.WindowFor(self.HitResult.Great) if windows is not None and mode != 2 else None
-            holds = names.count("HoldNote")
-            circles = sum(name in {"HitCircle", "Hit", "Fruit", "Note"} for name in names)
-            sliders = sum(name in {"Slider", "DrumRoll", "JuiceStream"} for name in names)
-            difficulty = beatmap.Difficulty
-            return MapAttributes(
-                mode,
-                float(difficulty.CircleSize),
-                float(difficulty.ApproachRate),
-                float(difficulty.OverallDifficulty),
-                float(difficulty.DrainRate),
-                60000.0 / beatmap.GetMostCommonBeatLength(),
-                len(names),
-                circles,
-                sliders,
-                len(names) - circles - sliders - holds,
-                holds,
-                radius,
-                getattr(sample, "TimePreempt", None),
-                great or None,
-            )
+            return self._playable_attributes(mode, beatmap, working, self._parse_mods(list(mods), ruleset))
+
+    def _playable_attributes(self, mode, beatmap, working, mods):
+        playable = working.GetPlayableBeatmap(self.rulesets[mode].RulesetInfo, mods)
+        # Read the modded ruleset's actual geometry and Great window before
+        # clock scaling. Spinners, drum rolls and banana showers have no such window.
+        names = []
+        sample = None
+        for obj in playable.HitObjects:
+            name = str(obj.GetType().Name)
+            names.append(name)
+            if sample is not None:
+                continue
+            if name == "Slider":
+                sample = obj.HeadCircle
+            elif name == "HoldNote":
+                sample = obj.Head
+            elif name in {"HitCircle", "Hit", "Fruit", "JuiceStream", "Note"}:
+                sample = obj
+        radius = getattr(sample, "Radius", None)
+        if mode == 2 and sample is not None:
+            radius = sample.OBJECT_RADIUS * sample.Scale
+        windows = getattr(sample, "HitWindows", None)
+        great = windows.WindowFor(self.HitResult.Great) if windows is not None and mode != 2 else None
+        holds = names.count("HoldNote")
+        circles = sum(name in {"HitCircle", "Hit", "Fruit", "Note"} for name in names)
+        sliders = sum(name in {"Slider", "DrumRoll", "JuiceStream"} for name in names)
+        difficulty = beatmap.Difficulty
+        return MapAttributes(
+            mode,
+            float(difficulty.CircleSize),
+            float(difficulty.ApproachRate),
+            float(difficulty.OverallDifficulty),
+            float(difficulty.DrainRate),
+            60000.0 / beatmap.GetMostCommonBeatLength(),
+            len(names),
+            circles,
+            sliders,
+            len(names) - circles - sliders - holds,
+            holds,
+            radius,
+            getattr(sample, "TimePreempt", None),
+            great or None,
+        )
 
     def stars(self, path, mode, mods):
         validate_beatmap(path, mode)

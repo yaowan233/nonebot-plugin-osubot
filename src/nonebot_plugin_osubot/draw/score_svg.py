@@ -51,21 +51,29 @@ def _render_map_strip(data):
         )
     else:
         status_badge = ""
+    tempo = f"{data['bpm']} BPM" if data.get("bpm") else ""
+    if data.get("beat_ms"):
+        tempo += f"  ({data['beat_ms']:.0f} ms/拍)"
     facts = [
-        f"{data['bpm']} BPM" if data.get("bpm") else "",
+        tempo,
         data.get("length"),
         f"{data['objects']} 物件" if data.get("objects") else "",
     ]
     if data.get("mode_code") == "MANIA" and data.get("ln_ratio"):
         facts.append(f"LN占比 {data['ln_ratio']}")
+    if data.get("mode_code") == "STD" and data.get("circles") is not None:
+        facts.append(f"圆圈 {data['circles']:,}  /  滑条 {data['sliders']:,}")
+    artist = data.get("artist") or ""
+    if data.get("title_unicode") and data["title_unicode"] != title:
+        artist += "   ·   " + data["title_unicode"]
     return "".join(
         (
-            fitted_text(LEFT, 123, data.get("artist") or "", 26, 960, role="map-artist"),
+            fitted_text(LEFT, 123, artist, 26, 960, role="map-artist"),
             fitted_text(LEFT, 184, title, size, 1100, font_kind="torus-bold", role="map-title"),
             headline(LEFT, 239, version, 26, role="map-version"),
             star(data.get("stars"), x, 213, 92, 32),
             status_badge,
-            text(LEFT, 279, "  ·  ".join(filter(None, facts)), 20, fill="#fcfbfa"),
+            fitted_text(LEFT, 279, "  ·  ".join(filter(None, facts)), 20, 1050, fill="#fcfbfa"),
         )
     )
 
@@ -78,6 +86,11 @@ def _render_identity(data):
     team = data.get("team") or {}
     hearts, badge_width = supporter_hearts(end, 320, level, 18)
     country_x = end + badge_width + (10 if badge_width else 0)
+    profile = []
+    if data.get("player_pp") is not None:
+        profile.append(f"{data['player_pp']:,.0f} pp")
+    if data.get("player_acc") is not None:
+        profile.append(f"{data['player_acc']:.2f}% ACC")
     meta = []
     meta_x = x + (28 if team.get("icon") else 0)
     global_rank = ""
@@ -122,6 +135,7 @@ def _render_identity(data):
             hearts,
             image(flag_uri(data.get("country")), country_x, 320, 24, 18, contain=True),
             text(country_x + 30, 337, data.get("country") or "", 16, fill=MUTED),
+            headline(country_x + 75, 338, "  ·  ".join(profile), 18, fill="#ffd5e9"),
             image(team.get("icon"), x, 353, 21, 15, contain=True),
             global_rank,
             level_art,
@@ -163,7 +177,149 @@ def _render_judgements(data, top=590):
         )
     if data.get("ratio"):
         parts.append(text(x, top + 114, f"黄彩比 {data['ratio']}", 16, fill=MUTED, role="mania-ratio"))
+    if data.get("extra_judgements"):
+        baseline = top + (150 if len(items) == 5 else 120)
+        parts.append(fitted_text(x, baseline, "   ·   ".join(data["extra_judgements"]), 16, width, fill=MUTED))
     return "".join(parts)
+
+
+def _render_forecast(data, pp_end):
+    ss, fc = data.get("ss_pp"), data.get("fc_pp")
+    if not ss or ss <= 0:
+        return ""
+    x = max(430, pp_end + 45)
+    values = [("SS 预估", ss)]
+    if fc is not None and not data.get("combo_is_full"):
+        values.insert(0, ("FC 预估", fc))
+    parts = [f'<path d="M{x - 25} 408v97" stroke="white" stroke-opacity=".26"/>']
+    for i, (label, value) in enumerate(values):
+        at = x + 151 * i
+        parts.append(text(at, 421, label, 17, fill=MUTED))
+        parts.append(headline(at, 462, f"{value:,.0f}", 36, fill="#9de8ff"))
+    ratio = data.get("ss_ratio") or 0
+    parts.append(text(x, 499, f"SS 达成率  {ratio:.1%}", 17))
+    parts.append(f'<rect x="{x + 151}" y="488" width="117" height="7" rx="3.5" fill="white" opacity=".25"/>')
+    parts.append(
+        f'<rect x="{x + 151}" y="488" width="{117 * max(0, min(1, ratio)):.2f}" height="7" rx="3.5" fill="#9de8ff"/>'
+    )
+    return "".join(parts)
+
+
+_COMPONENTS = {
+    "aim": ("Aim", "#ff97ca"),
+    "speed": ("Speed", "#82daff"),
+    "difficulty": ("难度", "#ff97ca"),
+    "accuracy": ("Acc", "#ffdb7a"),
+    "reading": ("Reading", "#a9efa4"),
+    "flashlight": ("FL", "#ccb3ff"),
+}
+
+
+def _render_components(data, y):
+    values = data.get("components") or {}
+    items = [(label, colour, values[key]) for key, (label, colour) in _COMPONENTS.items() if values.get(key)]
+    if not items:
+        # Catch has a single PP value and no skill breakdown.
+        parts = [text(LEFT, y, "谱面统计", 20)]
+        for i, (name, key) in enumerate((("游玩", "plays"), ("通过", "passes"), ("收藏", "favourites"))):
+            if data.get(key) is not None:
+                parts.append(text(LEFT, y + 37 + 30 * i, name, 17, fill=MUTED))
+                parts.append(headline(LEFT + 82, y + 37 + 30 * i, number(data[key]), 22))
+        return "".join(parts)
+    parts = [text(LEFT, y, "PP 分项", 20)]
+    total = sum(v for _, _, v in items)
+    x = LEFT
+    for i, (label, colour, value) in enumerate(items):
+        width = 336 * value / total
+        parts.append(f'<rect x="{x:.2f}" y="{y + 20}" width="{width:.2f}" height="8" fill="{colour}"/>')
+        x += width
+        row, col = divmod(i, 2)
+        at = LEFT + col * 180
+        baseline = y + 59 + row * 28
+        parts.append(text(at, baseline, label, 18, fill=colour))
+        parts.append(headline(at + 155, baseline, f"{value:,.1f}", 20, anchor="end"))
+    return "".join(parts)
+
+
+def _render_dimensions(data, y):
+    parts = [text(461, y, "谱面参数", 20)]
+    original = data.get("original_stars")
+    if original and abs(original - float(data["stars"])) >= 0.01:
+        parts.append(text(836, y, f"原始 ★ {original:.2f}", 17, fill=MUTED, anchor="end"))
+    for index, row in enumerate(data["dimensions"]):
+        at = 461 + index % 2 * 201
+        baseline = y + 39 + index // 2 * 58
+        before, after = row["before"], row["after"]
+        key = row["key"]
+        parts.append(headline(at, baseline, key, 17, fill=MUTED))
+        x = at + 52
+        if round(before, 1) != round(after, 1):
+            label = f"{before:g}" if key == "KEYS" else f"{before:.1f}"
+            parts.append(text(x, baseline, label, 16, fill="#c7beca"))
+            x += text_width(label, 16) + 6
+            parts.append(
+                f'<path d="M{x} {baseline - 6}h14m-5 -5l5 5 -5 5" fill="none" stroke="#c7beca" stroke-width="1.5"/>'
+            )
+            x += 24
+        value = f"{after:g}K" if key == "KEYS" else f"{after:.1f}"
+        parts.append(headline(x, baseline, value, 26))
+        if row.get("detail"):
+            parts.append(text(at, baseline + 20, row["detail"], 16, fill="#c6deee"))
+    return "".join(parts)
+
+
+def _render_timeline(data, y):
+    x, width = 912, RIGHT - 912
+    density = data.get("density") or ()
+    progress = data.get("fail_position")
+    fraction = data.get("judged_fraction")
+    title = "原谱物件密度" if data.get("converted") else "物件密度"
+    parts = [text(x, y, title if density else "游玩情况", 20)]
+    label, ink = "", "#ff9cae"
+    if progress is not None:
+        label = f"失败位置  ≈ {progress:.1%}"
+    elif fraction is not None:
+        label = f"失败时已判定  {fraction:.1%}"
+    elif data.get("passed") is False:
+        label = "未通过"
+    elif data.get("plays") and data.get("passes") is not None:
+        label, ink = f"通过率  {data['passes'] / data['plays']:.1%}", "#a9efa4"
+    parts.append(headline(RIGHT, y, label, 18, fill=ink, anchor="end"))
+    if density:
+        peak = max(max(density), 1)
+        step = width / len(density)
+        for i, count in enumerate(density):
+            h = max(2, 57 * count / peak)
+            bar = "#98deff" if progress is None or i < progress * len(density) else "#827889"
+            parts.append(
+                f'<rect x="{x + i * step:.2f}" y="{y + 78 - h:.2f}" width="{step - 1.8:.2f}" '
+                f'height="{h:.2f}" rx="1.6" fill="{bar}"/>'
+            )
+        if progress is not None:
+            marker = x + width * progress
+            parts.append(f'<path d="M{marker} {y + 15}v68" stroke="{ink}" stroke-width="3"/>')
+            parts.append(f'<circle cx="{marker}" cy="{y + 15}" r="4" fill="{ink}"/>')
+    facts = []
+    if data.get("hit_length"):
+        facts.append("有效时长 " + data["hit_length"])
+    if data.get("components") and data.get("plays") is not None:
+        facts.append(f"游玩 {number(data['plays'])}")
+        if data.get("favourites") is not None:
+            facts.append(f"收藏 {number(data['favourites'])}")
+    parts.append(fitted_text(x, y + 112, "   ·   ".join(facts), 17, width, fill=MUTED))
+    return "".join(parts)
+
+
+def _render_analysis(data, y):
+    return "".join(
+        (
+            line(LEFT, y - 40, RIGHT),
+            _render_components(data, y),
+            _render_dimensions(data, y),
+            _render_timeline(data, y),
+            f'<path d="M427 {y - 17}v126 M871 {y - 17}v126" stroke="white" stroke-opacity=".24"/>',
+        )
+    )
 
 
 def _score_layout(data):
@@ -182,7 +338,13 @@ def _score_layout(data):
         divider = mod_x - 17
         mod_art = f'<path d="M{divider} 532v23" stroke="white" stroke-opacity=".42"/>' + mod_art
     owners = data.get("owners") or []
-    height = HEIGHT + extra + max(0, (len(owners) - 1) // 3) * 54
+    extended = bool(data.get("dimensions"))
+    if data.get("extra_judgements") and data.get("mode_code") == "CTB":
+        extra_rows = 30
+    else:
+        extra_rows = 0
+    detail_height = 176 if extended else 0
+    height = HEIGHT + extra + extra_rows + detail_height + max(0, (len(owners) - 1) // 3) * 54
     parts = [
         masthead(WIDTH, data.get("mode_code"), data.get("ended_at"), inset=LEFT, name=data.get("mode_name")),
         _render_map_strip(data),
@@ -196,10 +358,12 @@ def _score_layout(data):
         ),
     ]
     pp = str(data.get("pp") or data.get("total_pp") or "—")
+    pp_unit_x = LEFT + font_width(pp, 74, font_kind="torus-bold") + 10
     parts.extend(
         (
             text(LEFT, 504, pp, 74, font_kind="torus-bold"),
-            text(LEFT + font_width(pp, 74, font_kind="torus-bold") + 10, 503, "pp", 28),
+            text(pp_unit_x, 503, "pp", 28),
+            _render_forecast(data, pp_unit_x + 35),
             text(LEFT, 553, "总分", 19, fill=MUTED),
             headline(LEFT + 51, 553, score, 30),
             mod_art,
@@ -212,13 +376,23 @@ def _score_layout(data):
     combo, delimiter, maximum = str(data.get("combo") or "—").partition("/")
     combo = combo.strip()
     top = 620 + extra
+    bottom = top + 165 + extra_rows
+    if extended:
+        parts.append(_render_analysis(data, bottom + 40))
+        bottom += detail_height
+    combo_note = ""
+    if data.get("combo_completion"):
+        combo_note = f"连击达成率  {data['combo_completion']}   ·   {'FC' if data.get('combo_is_full') else '未 FC'}"
+    miss_note = f"失误率  {data.get('miss_rate', '—')}"
+    if data.get("effective_misses") is not None:
+        miss_note += f"   ·   等效 Miss  {data['effective_misses']:.2f}"
     parts.extend(
         (
             line(LEFT, top - 32, RIGHT),
             text(LEFT, top + 10, "准确率", 21),
             headline(LEFT, top + 68, str(data.get("accuracy", "—")), 51),
             text(LEFT + font_width(data.get("accuracy", "—"), 51, font_kind="torus-semibold") + 3, top + 68, "%", 26),
-            text(LEFT, top + 104, f"失误率  {data.get('miss_rate', '—')}", 17, fill=MUTED),
+            text(LEFT, top + 104, miss_note, 17, fill=MUTED),
             text(461, top + 10, "最高连击", 21),
             headline(461, top + 68, combo, 51),
             text(
@@ -230,17 +404,17 @@ def _score_layout(data):
             text(
                 461,
                 top + 104,
-                f"完成率  {data.get('combo_completion', '—')}   ·   {'FC' if data.get('combo_is_full') else '未 FC'}",
+                combo_note,
                 17,
                 fill=MUTED,
             ),
             f'<path d="M427 {top - 8}v110 M871 {top - 8}v110" stroke="white" stroke-opacity=".28"/>',
             _render_judgements(data, top + 10),
-            line(LEFT, top + 165, RIGHT),
+            line(LEFT, bottom, RIGHT),
         )
     )
     for index, owner in enumerate(owners):
-        x, y = LEFT + index % 3 * 320, top + 191 + index // 3 * 54
+        x, y = LEFT + index % 3 * 320, bottom + 26 + index // 3 * 54
         owner_name = str(owner.get("username") or "")
         uid = f"UID {owner.get('id', '—')}"
         # A single author can share a baseline with their ID; collaborators use one column each.

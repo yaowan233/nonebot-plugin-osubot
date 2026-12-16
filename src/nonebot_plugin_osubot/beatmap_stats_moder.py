@@ -1,6 +1,7 @@
 from typing import Optional
 
 from .utils import GM
+from .mods import clock_rate
 from .schema import Beatmap
 from .schema.score import Mod, UnifiedScore
 
@@ -41,7 +42,11 @@ def modify_od(base_od, speed_mul, multiplier, *, clamp=True):
 
 
 def with_mods(mapinfo: Beatmap, scoreinfo: Optional[UnifiedScore], mods: list[Mod]):
-    speed_mul = 1
+    speed_mul = clock_rate(mods)
+    if speed_mul != 1:
+        if mapinfo.bpm is not None:
+            mapinfo.bpm *= speed_mul
+        mapinfo.total_length /= speed_mul
     od_ar_hp_multiplier = 1
     adjusted_ar = False
     adjusted_od = False
@@ -58,18 +63,6 @@ def with_mods(mapinfo: Beatmap, scoreinfo: Optional[UnifiedScore], mods: list[Mo
             if mod.settings.get("overall_difficulty") is not None:
                 mapinfo.accuracy = mod.settings["overall_difficulty"]
                 adjusted_od = True
-        if mod.acronym == "DT" or mod.acronym == "NC":
-            speed_mul = 1.5
-            if mod.settings and mod.settings.get("speed_change"):
-                speed_mul = mod.settings["speed_change"]
-            mapinfo.bpm *= speed_mul
-            mapinfo.total_length /= speed_mul
-        if mod.acronym in {"HT", "DC"}:
-            speed_mul = 0.75
-            if mod.settings and mod.settings.get("speed_change"):
-                speed_mul = mod.settings["speed_change"]
-            mapinfo.bpm *= speed_mul
-            mapinfo.total_length /= speed_mul
         if mod.acronym == "HR":
             od_ar_hp_multiplier = 1.4
         if mod.acronym == "EZ":

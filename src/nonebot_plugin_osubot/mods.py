@@ -2,7 +2,7 @@ import math
 
 from .schema.score import Mod, UnifiedScore
 
-DEFAULT_SPEED_CHANGE = {"DT": 1.5, "NC": 1.5, "HT": 0.75}
+DEFAULT_SPEED_CHANGE = {"DT": 1.5, "NC": 1.5, "HT": 0.75, "DC": 0.75}
 
 mods_dic = {
     "CL": 0,
@@ -96,17 +96,31 @@ def calc_mods(mods: list[Mod]) -> int:
     return num
 
 
+def clock_rate(mods: list[Mod]) -> float:
+    """Return the single playback rate shared by difficulty, BPM and real-time windows."""
+    default = 1.0
+    for mod in mods:
+        if mod.acronym not in DEFAULT_SPEED_CHANGE:
+            continue
+        default = DEFAULT_SPEED_CHANGE[mod.acronym]
+        if not mod.settings:
+            continue
+        try:
+            value = float(mod.settings.get("speed_change"))
+        except (TypeError, ValueError):
+            continue
+        if math.isfinite(value) and value > 0:
+            return value
+    return default
+
+
 def get_speed_change_label(mod: Mod) -> str | None:
     """Return a compact label only for a non-default speed-changing mod."""
     default = DEFAULT_SPEED_CHANGE.get(mod.acronym)
     if default is None or not mod.settings:
         return None
-    value = mod.settings.get("speed_change")
-    try:
-        rate = float(value)
-    except (TypeError, ValueError):
-        return None
-    if not math.isfinite(rate) or rate <= 0 or math.isclose(rate, default, abs_tol=1e-6):
+    rate = clock_rate([mod])
+    if math.isclose(rate, default, abs_tol=1e-6):
         return None
     return f"{rate:.2f}×"
 

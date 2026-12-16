@@ -82,19 +82,21 @@ def normalize_score_for_pp(score: UnifiedScore, source: str = "osu") -> UnifiedS
     return score
 
 
-def cal_pp(score: UnifiedScore, path: str, source: str = "osu") -> CalculationResult:
+def cal_pp(score: UnifiedScore, path: str, source: str = "osu", detailed: bool = False) -> CalculationResult:
     score = normalize_score_for_pp(score, source)
     c = get_osu_calculator()
-    res = c.calculate(
-        path,
-        score.ruleset_id % 4,
-        score.mods,
-        score.accuracy,
-        score.max_combo,
-        legacy_total_score=score.legacy_total_score,
-        statistics=score.statistics,
-    )
-    return res
+    request = {
+        "file_path": path,
+        "mode": score.ruleset_id % 4,
+        "mods": score.mods,
+        "acc": score.accuracy,
+        "combo": score.max_combo,
+        "legacy_total_score": score.legacy_total_score,
+        "statistics": score.statistics,
+    }
+    if detailed:
+        return c.calculate_many([request], reading_at=score.accuracy, include_map_attributes=True)[0]
+    return c.calculate(**request)
 
 
 @lru_cache(maxsize=1024)
@@ -161,53 +163,64 @@ def performance_components(result: CalculationResult, mode: int) -> dict[str, fl
     }
 
 
-def get_if_pp_ss_pp(score: UnifiedScore, path: str, source: str = "osu") -> tuple:
-    c = get_osu_calculator()
-    total = c.map_attributes(path, score.ruleset_id % 4, score.mods).n_objects
+def _fc_statistics(score: UnifiedScore, objects: int) -> tuple[dict, float] | None:
+    """Fill misses and unplayed objects with best judgements. Keep completed lower hits."""
+    mode = score.ruleset_id % 4
+    stats = score.statistics.model_dump(exclude_none=True)
+    maximum = score.maximum_statistics or {}
+    if mode == 2:
+        # Tiny droplets affect accuracy, but do not break a catch combo.
+        if not score.passed and not maximum.get("great"):
+            return None
+        fruits = maximum.get("great") or stats.get("great", 0) + stats.get("miss", 0)
+        drops = maximum.get("large_tick_hit") or stats.get("large_tick_hit", 0) + stats.get("large_tick_miss", 0)
+        missed = stats.get("small_tick_miss", 0)
+        tiny = maximum.get("small_tick_hit") or stats.get("small_tick_hit", 0) + missed
+        total = fruits + drops + tiny
+        if not total or missed > tiny:
+            return None
+        return {
+            "great": fruits,
+            "large_tick_hit": drops,
+            "small_tick_hit": tiny - missed,
+            "small_tick_miss": missed,
+        }, 100 * (total - missed) / total
+
+    best = "perfect" if mode == 3 else "great"
+    weights = ({"ok": 2, "meh": 1}, {"ok": 3}, {}, {"great": 6, "good": 4, "ok": 2, "meh": 1})[mode]
+    hits = {key: stats.get(key, 0) for key in weights}
+    lower = sum(hits.values())
+    played = stats.get(best, 0) + lower + stats.get("miss", 0)
+    total = maximum.get(best) or (played if score.passed else 0)
+    if mode == 0 and objects:
+        total = objects
+    if not total or total < played:
+        return None
+    hits[best] = total - lower
+    if mode == 0:
+        for key in ("slider_tail_hit", "large_tick_hit"):
+            hits[key] = maximum.get(key) or stats.get(key, 0)
+    lost = sum((6 - weight) * hits[key] for key, weight in weights.items())
+    return hits, 100 * (1 - lost / (6 * total))
+
+
+def score_projections(score: UnifiedScore, path: str, source: str, objects: int) -> tuple[float | None, float]:
+    """Batch full-combo and perfect projections on the existing prepared map."""
     score = normalize_score_for_pp(score, source)
-    if not is_ppysb_relax_score(score, source):
-        score = score.model_copy(deep=True)
-    if score.ruleset_id % 4 == 2:
-        missed_fruits = score.statistics.miss or 0
-        score.statistics.great = (score.statistics.great or 0) + missed_fruits
-        score.statistics.miss = 0
-        caught = (
-            (score.statistics.great or 0)
-            + (score.statistics.large_tick_hit or 0)
-            + (score.statistics.small_tick_hit or 0)
-        )
-        total_catchables = caught + (score.statistics.small_tick_miss or 0)
-        fc_accuracy = caught / total_catchables * 100 if total_catchables else 100
-        if_pp = c.calculate(
-            path,
-            score.ruleset_id % 4,
-            score.mods,
-            fc_accuracy,
-            statistics=score.statistics,
-        ).pp
-        ss_pp = c.calculate(path, score.ruleset_id % 4, score.mods, 100).pp
-        return str(int(round(if_pp, 0))), str(int(round(ss_pp, 0)))
-    passed = score.statistics.great + score.statistics.miss + score.statistics.ok + score.statistics.meh
-    n300 = score.statistics.great + total - passed
-    count_hits = total - score.statistics.miss
-    ratio = 1 - n300 / count_hits
-    new100s = int(ratio * score.statistics.miss)
-    n300 += score.statistics.miss - new100s
-    n100 = new100s + score.statistics.ok
-    n300 = max(n300, 0)  # 确保n300不会为负数 只有在 std 需要计算正确的 ifpp
-    score.statistics.miss = 0
-    score.statistics.ok = n100
-    score.statistics.great = n300
-    if_pp = c.calculate(
-        path,
-        score.ruleset_id % 4,
-        score.mods,
-        score.accuracy,
-        legacy_total_score=score.legacy_total_score,
-        statistics=score.statistics,
-    ).pp
-    ss_pp = c.calculate(path, score.ruleset_id % 4, score.mods, 100).pp
-    return str(int(round(if_pp, 0))), str(int(round(ss_pp, 0)))
+    mode = score.ruleset_id % 4
+    base = {"file_path": path, "mode": mode, "mods": score.mods}
+    requests = [{**base, "acc": 100.0, "statistics": score.maximum_statistics}]
+    fc = _fc_statistics(score, objects)
+    if fc:
+        requests.append({**base, "acc": fc[1], "statistics": fc[0]})
+    results = get_osu_calculator().calculate_many(requests)
+    return (results[1].pp if fc else None), results[0].pp
+
+
+def get_if_pp_ss_pp(score: UnifiedScore, path: str, source: str = "osu") -> tuple:
+    objects = get_osu_calculator().map_attributes(path, score.ruleset_id % 4, score.mods).n_objects
+    fc, ss = score_projections(score, path, source, objects)
+    return str(round(fc)) if fc is not None else "—", str(round(ss))
 
 
 def get_ss_pp(path: str, ruleset_id: int, mods: list[str], source: str = "osu") -> CalculationResult:

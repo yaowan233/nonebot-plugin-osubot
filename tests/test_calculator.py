@@ -50,6 +50,12 @@ def test_ruleset_conversion_and_components(mode, tmp_path):
     calculator = get_osu_calculator()
     metadata = calculator.map_attributes(path, mode)
     result = calculator.calculate(str(path), mode, [], 99)
+    request = {"file_path": str(path), "mode": mode, "acc": 99.0}
+    detailed = calculator.calculate_many([request], include_map_attributes=True)[0]
+    repeat = calculator.calculate_many([request], include_map_attributes=True)[0]
+    assert detailed.map_attributes == metadata
+    assert repeat.map_attributes is detailed.map_attributes
+    assert detailed.pp == result.pp
     assert metadata.mode == mode
     assert metadata.n_objects > 0
     if mode in {0, 2}:

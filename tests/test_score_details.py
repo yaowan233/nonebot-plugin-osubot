@@ -1,0 +1,197 @@
+from types import SimpleNamespace
+
+import pytest
+
+
+def _score(mode=0, passed=True, **stats):
+    from nonebot_plugin_osubot.schema.score import UnifiedScore, NewStatistics
+
+    return UnifiedScore(
+        ruleset_id=mode,
+        rank="A" if passed else "F",
+        accuracy=92,
+        total_score=90362,
+        ended_at="2026-01-01T00:00:00",
+        max_combo=17,
+        statistics=NewStatistics(**stats),
+        passed=passed,
+        pp=200,
+        mods=[{"acronym": "DT", "settings": {"speed_change": 1.25}}],
+    )
+
+
+@pytest.mark.parametrize(
+    ("mode", "stats", "maximum", "expected"),
+    [
+        (0, {"great": 90, "ok": 6, "meh": 2, "miss": 2}, {"great": 100}, {"great": 92, "ok": 6, "meh": 2}),
+        (1, {"great": 50, "ok": 5, "miss": 1}, {"great": 56}, {"great": 51, "ok": 5}),
+        (
+            2,
+            {"great": 20, "small_tick_miss": 2, "miss": 3},
+            {"great": 23, "small_tick_hit": 20},
+            {"great": 23, "small_tick_hit": 18, "small_tick_miss": 2},
+        ),
+        (3, {"perfect": 15, "great": 5, "good": 1, "miss": 1}, {"perfect": 22}, {"perfect": 16, "great": 5, "good": 1}),
+    ],
+)
+def test_score_pp_projections_keep_real_judgements(monkeypatch, mode, stats, maximum, expected):
+    from nonebot_plugin_osubot import pp
+
+    score = _score(mode, **stats)
+    score.maximum_statistics = maximum
+    before = score.model_dump()
+
+    def batch(requests):
+        ss, fc = requests
+        assert ss["acc"] == 100
+        assert fc["mods"] == score.mods == ss["mods"]
+        assert fc["mode"] == ss["mode"] == mode
+        assert fc["statistics"].get("miss", 0) == 0
+        assert all(fc["statistics"][key] == value for key, value in expected.items())
+        assert 0 < fc["acc"] < 100
+        return [SimpleNamespace(pp=312.5), SimpleNamespace(pp=255.2)]
+
+    monkeypatch.setattr(pp, "get_osu_calculator", lambda: SimpleNamespace(calculate_many=batch))
+    assert pp.score_projections(score, "fake.osu", "osu", 100) == (255.2, 312.5)
+    assert score.model_dump() == before
+
+
+def test_failed_score_tracks_time_not_combo_and_invalidates_on_revision(tmp_path):
+    from nonebot_plugin_osubot.draw.score_details import timeline
+
+    path = tmp_path / "example.osu"
+    path.write_text("[HitObjects]\n3,4,1000,1,0\n3,4,1200,1,0\n3,4,3000,1,0\n")
+    row = _score(0, False, great=1, miss=1)
+    row.max_combo = 1
+    chart = timeline(path, row, "osu")
+    assert sum(chart["density"]) == 3
+    assert chart["fail_position"] == pytest.approx(0.1)
+    path.write_text(path.read_text() + "3,4,5000,1,0\n")
+    assert timeline(path, row, "osu")["fail_position"] == pytest.approx(0.05)
+    row.passed = True
+    assert timeline(path, row, "osu")["fail_position"] is None
+
+
+def test_converted_score_has_no_invented_time_position(tmp_path):
+    from nonebot_plugin_osubot.draw.score_details import timeline
+
+    path = tmp_path / "example.osu"
+    path.write_text("[HitObjects]\n3,4,1000,1,0\n3,4,1200,1,0\n3,4,3000,1,0\n")
+    row = _score(3, False, perfect=1, great=1, miss=1)
+    row.maximum_statistics = {"perfect": 10}
+    chart = timeline(path, row, "osu")
+    assert chart["fail_position"] is None
+    assert chart["judged_fraction"] == pytest.approx(0.3)
+
+
+@pytest.mark.parametrize(("mode", "labels"), [(0, "CS AR OD HP"), (1, "OD HP"), (2, "CS AR HP"), (3, "KEYS OD HP")])
+def test_dimensions_use_play_mode_and_track_changes(mode, labels):
+    from nonebot_plugin_osubot.draw.score_details import dimensions
+
+    before = SimpleNamespace(cs=4, ar=8, accuracy=7, drain=5)
+    after = SimpleNamespace(cs=4, ar=9.5, accuracy=8, drain=5)
+    rows = dimensions(before, after, mode)
+    assert [row["key"] for row in rows] == labels.split()
+    assert rows[-1]["before"] == rows[-1]["after"] == 5
+    if mode == 0:
+        assert rows[1]["before"] == 8
+        assert rows[1]["after"] == 9.5
+
+
+@pytest.mark.parametrize(
+    ("mod", "speed", "expected_ar", "expected_od"),
+    [("DT", None, 400, 21.0), ("HT", None, 800, 42.0), ("NC", 1.25, 480, 25.2), ("DC", 0.9, 667, 35.0)],
+)
+def test_score_shows_mod_adjusted_timings_once(mod, speed, expected_ar, expected_od):
+    from copy import copy
+
+    from nonebot_plugin_osubot.beatmap_stats_moder import with_mods
+    from nonebot_plugin_osubot.mods import clock_rate
+    from nonebot_plugin_osubot.draw.score_details import dimensions
+    from nonebot_plugin_osubot.draw.score_svg import build_score_svg
+    from nonebot_plugin_osubot.schema.score import Mod
+
+    original = SimpleNamespace(cs=4, ar=9, accuracy=8, drain=6, bpm=180, total_length=120, mode="osu")
+    mods = [Mod(acronym=mod, settings={"speed_change": speed} if speed else None)]
+    current = with_mods(copy(original), None, mods)
+    attributes = SimpleNamespace(radius=36.5, preempt_ms=600, great_window_ms=31.5)
+    rows = dimensions(original, current, 0, attributes, clock_rate(mods))
+    svg = build_score_svg({"dimensions": rows, "bpm": current.bpm, "beat_ms": 60000 / current.bpm})
+    assert f"预读 {expected_ar} ms" in svg
+    assert f"判定 ±{expected_od:.1f} ms" in svg
+    assert "半径 36.5 px" in svg
+    assert f"{60000 / current.bpm:.0f} ms/拍" in svg
+
+
+def test_lazer_details_are_separate_from_main_judgements():
+    from nonebot_plugin_osubot.draw.score_details import extra_judgements
+
+    row = _score(0, great=5, slider_tail_hit=0, large_tick_hit=3)
+    row.maximum_statistics = {"large_tick_hit": 3, "slider_tail_hit": 2}
+    row.score_version = "stable"
+    assert not extra_judgements(row)
+    row.score_version = "lazer"
+    assert extra_judgements(row) == ["节点 3/3", "滑条尾 0/2"]
+    catch = _score(2, large_tick_miss=2, large_bonus=26)
+    catch.score_version = "lazer"
+    assert extra_judgements(catch) == ["大果漏接 2", "香蕉 26"]
+
+
+def test_score_svg_separates_combo_and_fail_position():
+    import xml.etree.ElementTree as ET
+
+    from nonebot_plugin_osubot.draw.score_svg import build_score_svg
+
+    data = {
+        "mode_code": "STD",
+        "pp": "1,200.00",
+        "components": {"aim": 710, "speed": 300, "accuracy": 111, "reading": 97},
+        "dimensions": [{"key": "AR", "before": 9, "after": 10.3}],
+        "combo_completion": "42.3%",
+        "fail_position": 0.6,
+        "density": [1, 2, 3, 4],
+        "player_pp": 9500,
+        "player_acc": 98.1,
+        "fc_pp": 1400,
+        "ss_pp": 1600,
+        "ss_ratio": 0.75,
+        "extra_judgements": ["节点 22/25"],
+        "judgements": [{"label": "300", "value": 100}],
+    }
+    svg = build_score_svg(data)
+    ET.fromstring(svg)
+    for item in (
+        "连击达成率  42.3%",
+        "失败位置  ≈ 60.0%",
+        "75.0%",
+        "1,400",
+        "1,600",
+        "AR",
+        "节点 22/25",
+        "Reading",
+        "9,500 pp",
+        "98.10% ACC",
+    ):
+        assert item in svg
+    passed = build_score_svg(dict(data, combo_is_full=True, fail_position=None))
+    assert "失败位置" not in passed
+    assert "FC 预估" not in passed
+    assert "SS 预估" in passed
+
+
+def test_projection_errors_keep_recorded_score_and_timeline(monkeypatch, tmp_path):
+    from nonebot_plugin_osubot.draw import score_details
+
+    def unavailable(*args):
+        raise ValueError("missing statistics")
+
+    monkeypatch.setattr(score_details, "score_projections", unavailable)
+    path = tmp_path / "example.osu"
+    path.write_text("[HitObjects]\n3,4,1000,1,0\n3,4,1200,1,0\n")
+    beatmap = SimpleNamespace(mode="osu", count_circles=2, count_sliders=0, count_spinners=0)
+    score = _score(great=2)
+    details = score_details.score_analysis(path, score, beatmap, "osu", SimpleNamespace(effective_miss_count=1.2))
+    assert "ss_pp" not in details
+    assert details["effective_misses"] == 1.2
+    assert sum(details["density"]) == 2
+    assert score.pp == 200

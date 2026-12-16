@@ -44,6 +44,9 @@ class BeatmapUserScore(Base):
 
 
 class NewStatistics(Base):
+    large_bonus: Optional[int] = None
+    small_bonus: Optional[int] = None
+    ignore_hit: Optional[int] = None
     great: Optional[int] = Field(default=0)
     slider_tail_hit: Optional[int] = Field(default=0)
     large_tick_miss: Optional[int] = Field(default=0)

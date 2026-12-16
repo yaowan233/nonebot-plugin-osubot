@@ -513,6 +513,7 @@ async def test_score_calculation_and_cover_fetch_overlap(tmp_path, monkeypatch):
     monkeypatch.setattr(module, "user_cache_path", tmp_path)
     monkeypatch.setattr(module, "Beatmap", SimpleNamespace)
     monkeypatch.setattr(module, "cal_pp", calculate)
+    monkeypatch.setattr("nonebot_plugin_osubot.draw.score_details.score_projections", lambda *_: (350, 400))
     monkeypatch.setattr(module, "_cover_data_uri", cover)
     monkeypatch.setattr(module, "_owner_avatar_data", AsyncMock(return_value="owner"))
     monkeypatch.setattr(module, "_player_avatar_data_uri", AsyncMock(return_value="player"))
@@ -524,6 +525,10 @@ async def test_score_calculation_and_cover_fetch_overlap(tmp_path, monkeypatch):
     assert data["cover"] == "cover"
     assert data["pp"] == "300.00"
     assert data["stars"] == "5.10"
+    assert data["ss_ratio"] == 0.75
+    assert data["fc_pp"] == 350
+    assert data["beat_ms"] == pytest.approx(60000 / 180)
+    assert data["dimensions"][1] == {"key": "AR", "before": 9, "after": 9}
 
 
 @pytest.mark.asyncio
@@ -670,6 +675,7 @@ async def test_missing_score_map_downloads_background_during_file_validation(tmp
     monkeypatch.setattr(bg, "get_map_bg", background)
     monkeypatch.setattr(score, "ensure_osu_file", ensure)
     monkeypatch.setattr(score, "cal_pp", lambda *_: object())
+    monkeypatch.setattr(score, "score_analysis", lambda *_: {})
     beatmap = SimpleNamespace(id=2, beatmapset_id=1, checksum="new")
     row = SimpleNamespace(ruleset_id=0)
     _, cover = await score._score_map_assets(row, beatmap, "osu")

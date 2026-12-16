@@ -1,0 +1,143 @@
+"""Extra single-play statistics derived from the score and the local beatmap."""
+
+from __future__ import annotations
+
+from array import array
+from functools import lru_cache
+from pathlib import Path
+
+from nonebot.log import logger
+
+from ..calculator import MapAttributes
+from ..pp import performance_components, score_projections
+from ..schema import Beatmap
+from ..schema.score import UnifiedScore
+
+
+def dimensions(
+    original: Beatmap, current: Beatmap, mode: int, attributes: MapAttributes | None = None, rate: float = 1.0
+) -> list[dict]:
+    keys = ("CS AR OD HP", "OD HP", "CS AR HP", "KEYS OD HP")[mode]
+    fields = {"CS": "cs", "KEYS": "cs", "OD": "accuracy", "AR": "ar", "HP": "drain"}
+    details = {}
+    if attributes:
+        # The playable map already includes HR/EZ/DA. Its timings are still in map time.
+        if attributes.radius:
+            details["CS"] = f"半径 {attributes.radius:.1f} px"
+        if attributes.preempt_ms:
+            details["AR"] = f"预读 {attributes.preempt_ms / rate:.0f} ms"
+        if attributes.great_window_ms:
+            details["OD"] = f"判定 ±{attributes.great_window_ms / rate:.1f} ms"
+    rows = []
+    for key in keys.split():
+        after = getattr(current, fields[key])
+        # A standard map's original circle size is not a key count.
+        converted_keys = key == "KEYS" and getattr(original, "mode", None) == "osu"
+        before = after if converted_keys else getattr(original, fields[key])
+        rows.append({"key": key, "before": before, "after": after})
+        if key in details:
+            rows[-1]["detail"] = details[key]
+    return rows
+
+
+@lru_cache(maxsize=16)
+def _map_timing(path: Path, modified_ns: int, size: int, taiko: bool):
+    """Use object starts from the validated local .osu, omitting rolls and spinners in taiko."""
+    del modified_ns, size
+    times = []
+    with path.open("rb") as stream:
+        for line in stream:
+            if line.strip() == b"[HitObjects]":
+                break
+        for line in stream:
+            if line.startswith(b"["):
+                break
+            if not line.strip() or line.startswith(b"//"):
+                continue
+            fields = line.split(b",", 4)
+            if taiko and not int(fields[3]) & 1:
+                continue
+            times.append(float(fields[2]))
+    times.sort()
+    if len(times) < 2 or times[0] == times[-1]:
+        return (), ()
+    length = times[-1] - times[0]
+    bins = [0] * 72
+    for ms in times:
+        bins[min(len(bins) - 1, int((ms - times[0]) * len(bins) / length))] += 1
+    return array("d", times), tuple(bins)
+
+
+def timeline(path: Path, score: UnifiedScore, native: str) -> dict:
+    mode = score.ruleset_id % 4
+    try:
+        stat = path.stat()
+        times, density = _map_timing(path, stat.st_mtime_ns, stat.st_size, native == "taiko")
+    except (OSError, IndexError, ValueError, OverflowError):
+        times, density = (), ()
+    converted = native != ("osu", "taiko", "fruits", "mania")[mode]
+    result = {"density": density, "converted": converted, "fail_position": None, "judged_fraction": None}
+    if score.passed:
+        return result
+
+    stats = score.statistics.model_dump(exclude_none=True)
+    maximum = score.maximum_statistics or {}
+    keys = (
+        "great ok meh miss",
+        "great ok miss",
+        "great large_tick_hit large_tick_miss miss",
+        "perfect great good ok meh miss",
+    )[mode]
+    played = sum(stats.get(key, 0) for key in keys.split())
+    total = maximum.get("perfect" if mode == 3 else "great") or 0
+    if mode == 2:
+        total += maximum.get("large_tick_hit") or 0
+    # Converted maps and nested objects can have a different judgement timeline.
+    if not converted and mode != 2 and times and played <= len(times) and total in (0, len(times)):
+        result["fail_position"] = (times[played - 1] - times[0]) / (times[-1] - times[0]) if played else 0.0
+    elif total and played <= total:
+        result["judged_fraction"] = played / total
+    return result
+
+
+def score_analysis(path: Path, score: UnifiedScore, beatmap: Beatmap, source: str, result) -> dict:
+    mode = score.ruleset_id % 4
+    details = timeline(path, score, beatmap.mode)
+    if mode in (0, 1) and hasattr(result, "pp_aim"):
+        parts = performance_components(result, mode)
+        details["components"] = {name: value for name, value in parts.items() if value > 0 and name != "catch"}
+    effective = getattr(result, "effective_miss_count", None)
+    if mode in (0, 1) and effective is not None and abs(effective - (score.statistics.miss or 0)) >= 0.01:
+        details["effective_misses"] = effective
+    objects = beatmap.count_circles + beatmap.count_sliders + beatmap.count_spinners
+    try:
+        details["fc_pp"], details["ss_pp"] = score_projections(score, str(path), source, objects)
+    except Exception as exc:
+        # A missing hypothetical result must not hide a valid recorded play.
+        logger.debug("成绩图 PP 推演不可用: {}", exc)
+    return details
+
+
+def extra_judgements(score: UnifiedScore) -> list[str]:
+    if score.score_version != "lazer":
+        return []
+    labels = (
+        (
+            ("large_tick_hit", "节点"),
+            ("slider_tail_hit", "滑条尾"),
+            ("large_bonus", "大加分"),
+            ("small_bonus", "小加分"),
+        ),
+        (("large_bonus", "大加分"), ("small_bonus", "小加分"), ("ignore_hit", "额外命中")),
+        (("large_tick_miss", "大果漏接"), ("large_bonus", "香蕉")),
+        (),
+    )[score.ruleset_id % 4]
+    items = []
+    for key, label in labels:
+        value = getattr(score.statistics, key)
+        maximum = (score.maximum_statistics or {}).get(key)
+        if maximum:
+            items.append(f"{label} {value or 0:,}/{maximum:,}")
+        elif value:
+            items.append(f"{label} {value:,}")
+    return items

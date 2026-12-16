@@ -1,5 +1,6 @@
 import asyncio
 import base64
+from copy import copy
 from io import BytesIO
 from pathlib import Path
 from typing import Optional
@@ -8,7 +9,7 @@ from functools import lru_cache
 from PIL import Image
 
 from ..utils import FGM, NGM, normalize_map_mode
-from ..mods import get_mods_list, get_speed_change_label
+from ..mods import clock_rate, get_mods_list, get_speed_change_label
 from ..exceptions import NetworkError
 from ..info.bg import prefetch_background
 from ..schema.user import UnifiedUser
@@ -27,6 +28,7 @@ from .utils import (
 )
 from .map_render import card_background
 from .score_svg import render_score_svg
+from .score_details import dimensions, extra_judgements, score_analysis
 
 
 def _map_score_to_unified(score, map_json: dict) -> UnifiedScore:
@@ -34,10 +36,10 @@ def _map_score_to_unified(score, map_json: dict) -> UnifiedScore:
     return map_score_to_unified(score, map_json)
 
 
-def _mania_ln_ratio(osu_path: str, mods: list[Mod], fallback: Beatmap) -> str | None:
+def _mania_ln_ratio(osu_path: str, mods: list[Mod], fallback: Beatmap, attributes=None) -> str | None:
     """Return the hold-note share for the actual mania ruleset map."""
     try:
-        beatmap = get_osu_calculator().map_attributes(osu_path, 3, mods)
+        beatmap = attributes or get_osu_calculator().map_attributes(osu_path, 3, mods)
         holds = int(beatmap.n_holds)
         total = int(beatmap.n_objects)
     except Exception:
@@ -188,8 +190,8 @@ async def draw_score_pic(score_info: UnifiedScore, info: UnifiedUser, map_json, 
         has_nc = any(m.acronym == "NC" for m in score_info.mods)
         if has_nc:
             score_info.mods = [m for m in score_info.mods if m.acronym != "DT"]
-    mapinfo = Beatmap(**map_json)
-    mapinfo = with_mods(mapinfo, score_info, score_info.mods)
+    original = Beatmap(**map_json)
+    mapinfo = with_mods(copy(original), score_info, score_info.mods)
     # mania 转谱的键位数沿用原绘图逻辑计算。
     if score_info.ruleset_id == 3 and mapinfo.mode == "osu":
         temp_accuracy = mapinfo.accuracy
@@ -207,7 +209,11 @@ async def draw_score_pic(score_info: UnifiedScore, info: UnifiedUser, map_json, 
         else:
             temp_accuracy += 1
             mapinfo.cs = max(4.0, min(temp_accuracy, 7.0))
-    return await render_score_template(score_info, info, mapinfo, grank, source)
+    if score_info.ruleset_id % 4 == 3:
+        for mod in score_info.mods:
+            if mod.acronym.endswith("K") and mod.acronym[:-1].isdigit():
+                mapinfo.cs = int(mod.acronym[:-1])
+    return await render_score_template(score_info, info, mapinfo, grank, source, original=original)
 
 
 async def _score_map_assets(score: UnifiedScore, beatmap: Beatmap, source: str):
@@ -215,11 +221,14 @@ async def _score_map_assets(score: UnifiedScore, beatmap: Beatmap, source: str):
 
     def calculate(path: Path):
         osu_path = str(path.absolute())
-        pp_info = cal_pp(score, osu_path, source)
+        pp_info = cal_pp(score, osu_path, source, True)
+        analysis = score_analysis(path.absolute(), score, beatmap, source, pp_info)
         ln_ratio = None
         if score.ruleset_id % 4 == 3:
-            ln_ratio = _mania_ln_ratio(osu_path, without_relax_mods(score).mods, beatmap)
-        return pp_info, ln_ratio
+            ln_ratio = _mania_ln_ratio(
+                osu_path, without_relax_mods(score).mods, beatmap, getattr(pp_info, "map_attributes", None)
+            )
+        return pp_info, ln_ratio, analysis
 
     async with prefetch_background(beatmap.id, beatmap.beatmapset_id) as prefetch:
         path = await ensure_osu_file(beatmap.beatmapset_id, beatmap.id, checksum)
@@ -321,7 +330,10 @@ async def render_score_template(
     mapinfo: Beatmap,
     grank,
     source: str,
+    *,
+    original: Beatmap | None = None,
 ) -> BytesIO:
+    original = original or mapinfo
     server = get_server(source)
     (user_cache_path / str(info.id)).mkdir(parents=True, exist_ok=True)
     mode = score_info.ruleset_id % 4
@@ -383,7 +395,7 @@ async def render_score_template(
         _team_icon_data(info),
         *(_owner_avatar_data(owner_id) for owner_id, _ in owner_pairs),
     )
-    (pp_info, ln_ratio), cover = map_assets
+    (pp_info, ln_ratio, analysis), cover = map_assets
     # Keep recorded PP when available, but use the modded difficulty from the calculator.
     display_pp = score_info.pp if score_info.pp is not None else pp_info.pp
     api_stars = score_info.beatmap.stars if score_info.beatmap else None
@@ -396,15 +408,15 @@ async def render_score_template(
     mod_data = [{"name": mod.acronym, "speed_change": get_speed_change_label(mod)} for mod in score_info.mods]
 
     total_objects = mapinfo.count_circles + mapinfo.count_sliders + mapinfo.count_spinners
-    combo = (
-        f"{score_info.max_combo:,} / {pp_info.max_combo:,}x"
-        if mode in {0, 1, 2} and pp_info.max_combo
-        else f"{score_info.max_combo:,}x"
-    )
+    maximum = score_info.maximum_statistics or {}
+    max_combo = pp_info.max_combo
+    if mode == 3 and maximum.get("perfect"):
+        max_combo = maximum["perfect"] + (maximum.get("legacy_combo_increase") or 0)
+    combo = f"{score_info.max_combo:,} / {max_combo:,}x" if max_combo else f"{score_info.max_combo:,}x"
     judgement_total = sum(int(value or 0) for _, value in judgements)
     miss_count = int(stats.miss or 0)
-    combo_completion = score_info.max_combo / pp_info.max_combo * 100 if pp_info.max_combo else 0
-    combo_is_full = bool(pp_info.max_combo and score_info.max_combo >= pp_info.max_combo)
+    combo_completion = score_info.max_combo / max_combo * 100 if max_combo else None
+    combo_is_full = bool(score_info.passed and max_combo and score_info.max_combo >= max_combo)
     team = info.team.model_dump() if info.team else None
     if team is not None:
         team["icon"] = team_icon
@@ -416,7 +428,30 @@ async def render_score_template(
         if info.statistics and info.statistics.level
         else "—"
     )
+    attributes = getattr(pp_info, "map_attributes", None)
+    rate = clock_rate(score_info.mods)
+    bpm = mapinfo.bpm or (attributes.bpm * rate if attributes else None)
+    active_length = getattr(original, "hit_length", None)
+    original_stars = (
+        original.difficulty_rating if score_info.mods and getattr(original, "mode_int", mode) == mode else None
+    )
     data = {
+        **analysis,
+        "ss_ratio": display_pp / analysis["ss_pp"] if analysis.get("ss_pp", 0) > 0 else None,
+        "dimensions": dimensions(original, mapinfo, mode, attributes, rate),
+        "beat_ms": 60000 / bpm if bpm and bpm > 0 else None,
+        "original_stars": original_stars,
+        "hit_length": calc_songlen(active_length / rate) if active_length else None,
+        "passes": getattr(mapinfo, "passcount", None),
+        "plays": getattr(mapinfo, "playcount", None),
+        "favourites": getattr(mapinfo.beatmapset, "favourite_count", None),
+        "title_unicode": getattr(mapinfo.beatmapset, "title_unicode", None),
+        "circles": mapinfo.count_circles,
+        "sliders": mapinfo.count_sliders,
+        "player_pp": info.statistics.pp if info.statistics else None,
+        "player_acc": info.statistics.hit_accuracy if info.statistics else None,
+        "extra_judgements": extra_judgements(score_info),
+        "passed": score_info.passed,
         "mode_name": mode_names[mode],
         "mode_code": mode_codes[mode],
         "eyebrow": "COLLABORATIVE BEATMAP" if len(owner_data) > 1 else "BEATMAP PERFORMANCE",
@@ -433,7 +468,7 @@ async def render_score_template(
         "artist": mapinfo.beatmapset.artist,
         "version": mapinfo.version,
         "cover": cover,
-        "bpm": f"{mapinfo.bpm:g}" if mapinfo.bpm is not None else "--",
+        "bpm": f"{bpm:g}" if bpm is not None else "--",
         "length": calc_songlen(mapinfo.total_length),
         "objects": f"{total_objects:,}",
         "map_id": mapinfo.id,
@@ -462,7 +497,7 @@ async def render_score_template(
         "profile_third_value": profile_third_value,
         "judgement_total": f"{judgement_total:,}",
         "miss_rate": f"{miss_count / judgement_total * 100:.2f}%" if judgement_total else "0.00%",
-        "combo_completion": f"{combo_completion:.1f}%",
+        "combo_completion": f"{combo_completion:.1f}%" if combo_completion is not None else None,
         "ratio": ratio,
         "ln_ratio": ln_ratio,
         "judge_cols": judge_cols,

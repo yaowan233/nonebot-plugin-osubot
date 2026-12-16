@@ -247,6 +247,9 @@ def _normalize_statistics(raw: dict | None) -> NewStatistics:
         small_tick_hit=pick("small_tick_hit"),
         small_tick_miss=pick("small_tick_miss", "count_small_tick_miss"),
         slider_tail_hit=pick("slider_tail_hit"),
+        large_bonus=pick("large_bonus"),
+        small_bonus=pick("small_bonus"),
+        ignore_hit=pick("ignore_hit"),
     )
 
 
