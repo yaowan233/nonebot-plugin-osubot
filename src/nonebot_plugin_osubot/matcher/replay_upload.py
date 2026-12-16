@@ -21,11 +21,13 @@ from ..replay_uploads import (
 )
 
 
-def replay_result_message(preview: ReplayPreview, event: Event, fallback_bid: str | None = None) -> UniMessage:
+def replay_result_message(
+    preview: ReplayPreview, event: Event, fallback_bid: str | None = None, *, remember: bool = True
+) -> UniMessage:
     raw = read_core_output(preview.path)
     metadata = preview.beatmap_info.get("meta-data") or {}
     bid = metadata.get("beatmap-id") or fallback_bid
-    if str(bid).isdecimal() and int(bid) > 0:
+    if remember and str(bid).isdecimal() and int(bid) > 0:
         remember_map(event, bid)
     message = UniMessage.text(replay_summary(preview) + "\n")
     if preview.path.suffix.lower() == ".mp4":

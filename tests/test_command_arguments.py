@@ -1,8 +1,10 @@
 """Command dispatch with simulated players and mock bot transport."""
 
+import asyncio
+from contextlib import asynccontextmanager
 from importlib import import_module
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import ANY, AsyncMock
 
 import nonebot
 import pytest
@@ -153,10 +155,18 @@ async def test_score_id_uses_owner_and_remembers_beatmap(dispatch, monkeypatch, 
     )
     user = AsyncMock(return_value=SimpleNamespace(id=77))
     monkeypatch.setattr(module, "get_user_info_data", user)
-    pic = AsyncMock(return_value=b"img")
+
+    async def render(*args):
+        nonlocal followup
+        followup = await dispatch("/map", "map.draw_map_info")
+        return b"img"
+
+    followup = None
+    pic = AsyncMock(side_effect=render)
     monkeypatch.setattr(module, "draw_score_pic", pic)
     event = fake_group_message_event_v11()
-    await dispatch(text, "score.get_score_data")
+    await asyncio.wait_for(dispatch(text, "score.get_score_data"), 3)
+    followup.assert_awaited_once_with("456", [])
     api.api_info.assert_awaited_once_with("score", "https://osu.ppy.sh/api/v2/scores/123456789")
     user.assert_awaited_once_with(77, "mania", "osu", use_score_cache=True)
     assert pic.await_args.args[0].score_id == 123456789
@@ -329,7 +339,9 @@ async def test_map_link_respects_suffix_and_rejects_ambiguous_target(dispatch, a
 )
 async def test_recent_combined_filters_keep_mod_source_and_index(dispatch, args, mods, conditions, source):
     draw = await dispatch(f"/r uid=2 {args}", "pr.draw_score", (b"pic", 123, 321))
-    draw.assert_awaited_once_with("recent", 2, True, "osu", mods, conditions, source, 2, return_context=True)
+    draw.assert_awaited_once_with(
+        "recent", 2, True, "osu", mods, conditions, source, 2, return_context=True, on_map_selected=ANY
+    )
 
 
 @pytest.mark.parametrize("command", ["bests", "bps", "bs", "recents", "rs", "passes", "ps", "pass", "recent"])
@@ -351,3 +363,269 @@ async def test_room_keeps_classic_match_context_for_mp(dispatch):
     history.assert_awaited_once_with("456")
     rating = await dispatch("/mra", "rating.draw_rating")
     rating.assert_awaited_once_with("456")
+
+
+@pytest.mark.parametrize(
+    ("phase", "previous", "reader"),
+    [
+        ("after", None, 1),
+        ("render", None, 1),
+        ("render", 999, 2),
+        ("query", 999, 2),
+        ("binding", 999, 2),
+        ("failed", 999, 2),
+        ("newer", 999, 2),
+    ],
+)
+async def test_bg_follows_pr_in_the_same_group_even_before_the_card_is_sent(
+    dispatch, monkeypatch, phase, previous, reader
+):
+    from PIL import Image
+    from nonebot_plugin_osubot.matcher.map_context import remember_map, get_last_map_id
+    from nonebot_plugin_osubot.draw import score
+
+    bot = Bot(nonebot.get_adapter(Adapter), "10000")
+    ids = iter(range(10, 20))
+
+    def event(command, uid, group=1001):
+        return fake_group_message_event_v11(
+            self_id=10000,
+            group_id=group,
+            user_id=uid,
+            message=Message(command),
+            raw_message=command,
+            message_id=next(ids),
+        )
+
+    sender = event("/pr", 1)
+    follower = event("/bg", reader)
+    if previous:
+        remember_map(sender, previous, 88)
+    querying, selected, rendering, release = (asyncio.Event() for _ in range(4))
+    during_query = phase in {"query", "binding", "failed"}
+    if phase == "binding":
+        from nonebot_plugin_osubot.matcher import utils
+
+        original_binding = utils.find_binding
+
+        async def binding(*args, **kwargs):
+            querying.set()
+            await selected.wait()
+            return await original_binding(*args, **kwargs)
+
+        monkeypatch.setattr(utils, "find_binding", binding)
+
+    async def scores(*args, **kwargs):
+        querying.set()
+        await selected.wait()
+        if phase == "failed":
+            return []
+        return [
+            SimpleNamespace(beatmap=SimpleNamespace(id=1475722, set_id=691220), ruleset_id=0, score_version="lazer")
+        ]
+
+    async def render(*args, **kwargs):
+        rendering.set()
+        await release.wait()
+        return b"score"
+
+    monkeypatch.setattr(score, "get_user_scores", scores)
+    monkeypatch.setattr(score, "get_user_info_data", AsyncMock(return_value=SimpleNamespace(id=11)))
+    monkeypatch.setattr(score, "osu_api", AsyncMock(return_value={"id": 1475722, "beatmapset_id": 691220}))
+    monkeypatch.setattr(score, "draw_score_pic", render)
+    lookup = AsyncMock(return_value=Image.new("RGB", (1, 1)))
+    background = import_module("nonebot_plugin_osubot.matcher.getbg")
+    monkeypatch.setattr(background, "get_bg", lookup)
+
+    request = asyncio.create_task(handle_event(bot, sender))
+    followup = None
+    try:
+        await asyncio.wait_for(querying.wait(), 3)
+        if not during_query:
+            selected.set()
+            await asyncio.wait_for(rendering.wait(), 3)
+        if phase == "after":
+            release.set()
+            await asyncio.wait_for(request, 3)
+        await asyncio.wait_for(handle_event(bot, event("/bg", reader, 1002)), 3)
+        lookup.assert_not_awaited()
+        if phase == "newer":
+            await handle_event(bot, event("/bg 321", reader))
+            lookup.assert_awaited_once_with("321")
+            lookup.reset_mock()
+        resolving = asyncio.Event()
+        resolve = background.resolve_map_id
+
+        async def start_lookup(event):
+            resolving.set()
+            return await resolve(event)
+
+        monkeypatch.setattr(background, "resolve_map_id", start_lookup)
+        followup = asyncio.create_task(handle_event(bot, follower))
+        if during_query:
+            await asyncio.wait_for(resolving.wait(), 3)
+            lookup.assert_not_awaited()
+            selected.set()
+        await asyncio.wait_for(followup, 3)
+        if phase == "failed":
+            lookup.assert_not_awaited()
+            await asyncio.wait_for(request, 3)
+            await asyncio.wait_for(handle_event(bot, event("/bg", reader)), 3)
+            expected = "999"
+        else:
+            expected = "321" if phase == "newer" else "1475722"
+        lookup.assert_awaited_once_with(expected)
+    finally:
+        selected.set()
+        release.set()
+        await asyncio.gather(request, *([followup] if followup else []), return_exceptions=True)
+    assert get_last_map_id(follower) == expected
+
+
+@pytest.fixture
+def during_score(dispatch, monkeypatch):
+    """Hold a single card open while a groupmate requests its difficulty or set."""
+    from nonebot_plugin_osubot.draw import bp, score
+    from nonebot_plugin_osubot.matcher import pr
+    from nonebot_plugin_osubot.matcher.map_context import remember_map
+    from test_score_details import _score, _map
+
+    row = _score(0, great=100)
+    row.beatmap = _map()
+    row.beatmap.id, row.beatmap.set_id = 1475722, 691220
+    for module in (pr, score):
+        monkeypatch.setattr(module, "get_user_scores", AsyncMock(return_value=[row]))
+    for module in (bp, score):
+        monkeypatch.setattr(module, "get_user_info_data", AsyncMock(return_value=SimpleNamespace(id=11)))
+    monkeypatch.setattr(bp, "select_bp_scores", AsyncMock(return_value=([row], [row])))
+    monkeypatch.setattr(score, "osu_api", AsyncMock(return_value={"id": 1475722, "beatmapset_id": 691220}))
+
+    @asynccontextmanager
+    async def run(command="/pr"):
+        rendering, release = asyncio.Event(), asyncio.Event()
+
+        async def render(*args, **kwargs):
+            rendering.set()
+            await release.wait()
+            return b"card"
+
+        monkeypatch.setattr(score, "draw_score_pic", render)
+        sender = fake_group_message_event_v11(user_id=23456789, message=Message(command), message_id=2)
+        remember_map(sender, 999, 88)
+        task = asyncio.create_task(handle_event(Bot(nonebot.get_adapter(Adapter), "1"), sender))
+        try:
+            await asyncio.wait_for(rendering.wait(), 3)
+            yield sender
+        finally:
+            release.set()
+            await asyncio.wait_for(task, 3)
+
+    return run
+
+
+@pytest.mark.parametrize("command", ["/r", "/bp", "/bs #1", "/rs #1", "/ps #1"])
+async def test_single_score_sources_share_before_render(during_score, dispatch, command):
+    from PIL import Image
+    from nonebot_plugin_osubot.matcher.map_context import get_last_map_id
+
+    async with during_score(command) as event:
+        lookup = await asyncio.wait_for(dispatch("/bg", "getbg.get_bg", Image.new("RGB", (1, 1))), 3)
+        lookup.assert_awaited_once_with("1475722")
+    assert get_last_map_id(event) == "1475722"
+
+
+@pytest.mark.parametrize(
+    ("command", "method", "arg", "expected"),
+    [
+        ("/map", "map.draw_map_info", 0, "1475722"),
+        ("/s", "score.get_score_data", 4, "1475722"),
+        ("/ss", "score.draw_score_history", 4, "1475722"),
+        ("/au", "audio.get_preview_audio", 0, 1475722),
+        ("/预览", "preview.render_preview", 0, 1475722),
+        ("/vp", "preview.draw_full_osu_preview", 0, 1475722),
+        ("/ra best", "replay.render_replay_with_core", "bid", "1475722"),
+        ("/bm", "map.draw_bmap_info", 0, "691220"),
+        ("/dl", "osudl.download_map", 0, 691220),
+        ("/反键", "map_convert.convert_mania_map", "set", 691220),
+        ("/倍速 1.2", "map_convert.convert_mania_map", "map", 1475722),
+        ("/cv --rate 1.2", "map_convert.convert_mania_map", "map", 1475722),
+    ],
+)
+async def test_groupmate_uses_selected_score_during_render(
+    during_score, dispatch, monkeypatch, tmp_path, command, method, arg, expected
+):
+    from nonebot_plugin_osubot.matcher import map_context, map_convert, preview, replay, utils
+    from nonebot_plugin_osubot.draw.replay import ReplayPreview
+
+    async def metadata(*args, map_id):
+        return {"beatmapset_id": 691220 if int(map_id) == 1475722 else 88, "mode_int": 0}
+
+    for module in (preview, map_convert):
+        monkeypatch.setattr(module, "osu_api", metadata)
+    monkeypatch.setattr(map_convert, "Beatmap", SimpleNamespace)
+    monkeypatch.setattr(map_convert, "get_beatmapsets_info", AsyncMock())
+    monkeypatch.setattr(replay, "find_binding", utils.find_binding)
+    output = tmp_path / "test.osz"
+    output.write_bytes(b"result")
+    result = b"image"
+    if command == "/ra best":
+        result = ReplayPreview(output, {}, {})
+    elif command in {"/vp", "/dl", "/反键", "/倍速 1.2", "/cv --rate 1.2"}:
+        result = output
+    async with during_score() as event:
+        lookup = await asyncio.wait_for(dispatch(command, method, result), 3)
+        lookup.assert_awaited_once()
+        args, kwargs = lookup.await_args
+        if arg in {"set", "map"}:
+            assert getattr(args[0], arg) == expected
+        elif isinstance(arg, int):
+            assert args[arg] == expected
+        else:
+            assert kwargs[arg] == expected
+        assert map_context.get_last_map_id(event) == "999"
+    assert map_context.get_last_map_id(event) == "1475722"
+    assert await map_context.get_last_set_id(event) == "691220"
+
+
+@pytest.mark.parametrize(
+    ("command", "method"),
+    [("/map 123", "map.draw_map_info"), ("/s 123", "score.get_score_data"), ("/ss 123", "score.draw_score_history")],
+)
+async def test_explicit_map_available_while_rendering(dispatch, monkeypatch, command, method):
+    from PIL import Image
+    from nonebot_plugin_osubot.matcher.map_context import remember_map, get_last_map_id
+
+    group = fake_group_message_event_v11()
+    remember_map(group, 999, 88)
+    lookup = AsyncMock(return_value=Image.new("RGB", (1, 1)))
+    monkeypatch.setattr(import_module("nonebot_plugin_osubot.matcher.getbg"), "get_bg", lookup)
+
+    async def render(*args, **kwargs):
+        await dispatch("/bg")
+        await dispatch("/bg 321")
+        return b"pic"
+
+    module, function = method.split(".")
+    monkeypatch.setattr(import_module(f"nonebot_plugin_osubot.matcher.{module}"), function, render)
+    await asyncio.wait_for(dispatch(command), 3)
+    assert [call.args[0] for call in lookup.await_args_list] == ["123", "321"]
+    assert get_last_map_id(group) == "321"
+
+
+@pytest.mark.parametrize("command", ["/rs", "/ps", "/bs"])
+async def test_multi_score_list_leaves_prior_selection_available(during_score, dispatch, monkeypatch, command):
+    from PIL import Image
+    from nonebot_plugin_osubot.draw import bp
+    from nonebot_plugin_osubot.matcher import pr
+    from nonebot_plugin_osubot.matcher.map_context import get_last_map_id
+
+    async with during_score() as event:
+        rows = pr.get_user_scores.return_value * 2
+        monkeypatch.setattr(pr, "get_user_scores", AsyncMock(return_value=rows))
+        monkeypatch.setattr(bp, "select_bp_scores", AsyncMock(return_value=(rows, rows)))
+        monkeypatch.setattr(pr, "draw_pfm", AsyncMock(return_value=b"list"))
+        monkeypatch.setattr(bp, "draw_pfm", AsyncMock(return_value=b"list"))
+        await asyncio.wait_for(dispatch(command), 3)
+        lookup = await asyncio.wait_for(dispatch("/bg", "getbg.get_bg", Image.new("RGB", (1, 1))), 3)
+        lookup.assert_awaited_once_with("1475722")
+    assert get_last_map_id(event) == "1475722"

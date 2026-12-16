@@ -5,7 +5,7 @@ from nonebot.internal.adapter import Event
 from nonebot_plugin_alconna import UniMessage
 
 from .registration import CommandArgs, osu_command
-from .map_context import get_last_map_id, remember_map
+from .map_context import resolve_map_id, remember_map
 from ..utils import extract_beatmap_id
 from ..info import get_bg
 from ..exceptions import NetworkError
@@ -16,7 +16,7 @@ getbg = osu_command("getbg", aliases={"gb", "bg"})
 @getbg.handle()
 async def _get_bg(event: Event, bg: CommandArgs):
     raw = bg.extract_plain_text().strip()
-    targets = re.split(r"[\s,，、]+", raw) if raw else [get_last_map_id(event)]
+    targets = re.split(r"[\s,，、]+", raw) if raw else [await resolve_map_id(event)]
     if not targets[0]:
         await UniMessage.text("请输入需要提取BG的地图ID，或先查询一张谱面").finish(reply_to=True)
     ids = list(dict.fromkeys(extract_beatmap_id(item) or item for item in targets))
@@ -32,5 +32,6 @@ async def _get_bg(event: Event, bg: CommandArgs):
         buf = BytesIO()
         image.convert("RGB").save(buf, "jpeg")
         message += UniMessage.image(raw=buf)
-        remember_map(event, bid)
+        if raw:
+            remember_map(event, bid)
     await message.finish(reply_to=True)

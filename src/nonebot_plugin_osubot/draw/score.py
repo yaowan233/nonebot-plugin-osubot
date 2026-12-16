@@ -1,5 +1,6 @@
 import asyncio
 import base64
+from collections.abc import Callable
 from copy import copy
 from io import BytesIO
 from pathlib import Path
@@ -64,6 +65,7 @@ async def draw_score(
     best: int = 1,
     *,
     return_context: bool = False,
+    on_map_selected: Callable[[int, int | None], None] | None = None,
     return_score: bool = False,
 ) -> BytesIO | tuple[BytesIO, int, int] | tuple[BytesIO, UnifiedScore]:
     if project not in {"bp", "recent", "pr"}:
@@ -91,7 +93,10 @@ async def draw_score(
             scores = await filter_bp_scores(scores, search_condition, source)
         if not 1 <= best <= len(scores):
             raise NetworkError("未查询到游玩记录")
-        image, score = await draw_selected_score(scores[best - 1], uid, is_lazer, mode, source, info_task)
+        selected = scores[best - 1]
+        if on_map_selected is not None:
+            on_map_selected(selected.beatmap.id, selected.beatmap.set_id)
+        image, score = await draw_selected_score(selected, uid, is_lazer, mode, source, info_task)
     finally:
         if not info_task.done():
             info_task.cancel()
@@ -140,7 +145,7 @@ async def filter_map_scores(scores, map_json, mods, conditions, is_lazer, source
     return sorted(scores, key=lambda score: score.ended_at, reverse=True)
 
 
-async def draw_score_by_id(score_id: int):
+async def draw_score_by_id(score_id: int, *, on_map_selected: Callable[[int, int | None], None] | None = None):
     from ..api import api, api_info
     from ..schema.score import NewScore
 
@@ -149,6 +154,8 @@ async def draw_score_by_id(score_id: int):
         record = NewScore.model_validate(raw)
     except ValueError as error:
         raise NetworkError("成绩数据不完整") from error
+    if on_map_selected is not None:
+        on_map_selected(record.beatmap_id, record.beatmap.beatmapset_id if record.beatmap else None)
     metadata, user = await gather_or_cancel(
         osu_api("map", map_id=record.beatmap_id),
         get_user_info_data(record.user_id, NGM[str(record.ruleset_id)], "osu", use_score_cache=True),

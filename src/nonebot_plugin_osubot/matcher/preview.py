@@ -9,7 +9,7 @@ from ..api import osu_api
 from .utils import split_msg
 from ..exceptions import NetworkError
 from ..utils import NGM, normalize_map_mode
-from .map_context import get_last_map_id, remember_map_and_set
+from .map_context import resolve_map_id, remember_map_and_set
 from ..draw.osu_preview import render_preview, draw_osu_preview, draw_full_osu_preview
 
 video_preview_commands = {"视频预览", "完整视频", "vpreview", "vp"}
@@ -37,7 +37,7 @@ def format_estimated_time(seconds: float) -> str:
 async def _(event: Event, state: T_State):
     if "error" in state:
         await UniMessage.text(state["error"]).finish(reply_to=True)
-    osu_id = state["target"] or get_last_map_id(event)
+    osu_id = state["target"] or await resolve_map_id(event)
     if not osu_id or not osu_id.isdigit():
         await UniMessage.text("请输入正确的地图mapID，或先查询一张谱面").finish(reply_to=True)
     try:
@@ -46,7 +46,8 @@ async def _(event: Event, state: T_State):
         await UniMessage.text(f"查找map_id:{osu_id} 信息时 {str(e)}").finish(reply_to=True)
     if not (0 <= int(state["mode"]) <= 3):
         await UniMessage.text("模式应为0-3！\n0: std\n1:taiko\n2:ctb\n3: mania").finish()
-    remember_map_and_set(event, osu_id, data["beatmapset_id"])
+    if state["target"]:
+        remember_map_and_set(event, osu_id, data["beatmapset_id"])
     state["mode"] = normalize_map_mode(state["mode"], int(data["mode_int"]))
 
     command = state["command_name"]

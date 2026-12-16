@@ -54,7 +54,12 @@ async def test_score_list_requests_selected_window(
     session = make_mock_session()
     session.scalar.return_value = make_mock_user()
     scores = [
-        SimpleNamespace(id=i, pp=i * 100, mods=[SimpleNamespace(acronym="HD")] if i % 2 == 0 else [])
+        SimpleNamespace(
+            id=i,
+            pp=i * 100,
+            mods=[SimpleNamespace(acronym="HD")] if i % 2 == 0 else [],
+            beatmap=SimpleNamespace(id=120 + i, set_id=45),
+        )
         for i in range(1, 7)
     ]
     scores[2].mods = [SimpleNamespace(acronym="HR"), SimpleNamespace(acronym="HD")]

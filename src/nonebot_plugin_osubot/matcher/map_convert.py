@@ -11,7 +11,7 @@ from ..api import get_beatmapsets_info, osu_api
 from ..mania import Options, convert_mania_map
 from ..schema import Beatmap
 from ..utils import extract_beatmap_id, extract_beatmapset_id
-from .map_context import get_last_map_id, get_last_set_id, remember_map, remember_set
+from .map_context import resolve_map_context, resolve_map_id, get_last_set_id, remember_map, remember_set
 
 parser = ArgumentParser("convert", allow_abbrev=False, description="变换mania谱面")
 parser.add_argument("--set", type=int, help="要转换的谱面的setid")
@@ -45,11 +45,13 @@ async def _convert(event: Event, arg: CommandArgs):
     finally:
         parser_message.reset(token)
     options = Options(**vars(args))
-    if options.map is None and options.set is None:
-        if map_id := get_last_map_id(event):
-            options.map = int(map_id)
-        elif set_id := await get_last_set_id(event):
-            options.set = int(set_id)
+    explicit = options.map is not None or options.set is not None
+    if not explicit:
+        context = await resolve_map_context(event)
+        if context.map_id:
+            options.map = int(context.map_id)
+        elif context.set_id:
+            options.set = int(context.set_id)
     if options.map:
         map_data = await osu_api("map", map_id=options.map)
         mapinfo = Beatmap(**map_data)
@@ -65,10 +67,11 @@ async def _convert(event: Event, arg: CommandArgs):
     osz_file = await convert_mania_map(options)
     if not osz_file:
         await UniMessage.text("未找到该地图，请检查是否搞混了mapID与setID").finish(reply_to=True)
-    if options.map:
-        remember_map(event, options.map, options.set)
-    else:
-        remember_set(event, options.set)
+    if explicit:
+        if options.map:
+            remember_map(event, options.map, options.set)
+        else:
+            remember_set(event, options.set)
     file_path = osz_file.absolute()
     try:
         await UniMessage.file(path=file_path, name=osz_file.name).send()
@@ -88,13 +91,13 @@ change = osu_command("倍速")
 async def _(event: Event, msg: CommandArgs):
     args = msg.extract_plain_text().strip().split()
     argv = ["--map"]
-    last_map_id = get_last_map_id(event)
     if not args:
-        if last_map_id:
+        if await resolve_map_id(event):
             await UniMessage.text("请输入倍速速率，例如 /倍速 1.2").finish(reply_to=True)
         await UniMessage.text("请输入需要倍速的地图mapID").finish(reply_to=True)
     args[0] = extract_beatmap_id(args[0]) or args[0]
-    if len(args) == 1 and last_map_id and (not args[0].isdigit() or 1 <= int(args[0]) <= 10):
+    implicit = len(args) == 1 and (not args[0].isdigit() or 1 <= int(args[0]) <= 10)
+    if implicit and (last_map_id := await resolve_map_id(event)):
         args.insert(0, last_map_id)
     set_id = args[0]
     if not set_id.isdigit():
@@ -120,7 +123,8 @@ async def _(event: Event, msg: CommandArgs):
     osz_path = await convert_mania_map(options)
     if not osz_path:
         await UniMessage.text("未找到该地图，请检查是否搞混了mapID与setID").finish(reply_to=True)
-    remember_map(event, options.map, options.set)
+    if not implicit:
+        remember_map(event, options.map, options.set)
     try:
         await UniMessage.file(path=osz_path.absolute(), name=osz_path.name).send()
     except ActionFailed:
@@ -138,7 +142,8 @@ generate_full_ln = osu_command("反键")
 @generate_full_ln.handle()
 async def _(event: Event, msg: CommandArgs):
     args = msg.extract_plain_text().strip().split()
-    if not args:
+    explicit = bool(args)
+    if not explicit:
         set_id = await get_last_set_id(event)
         if not set_id:
             await UniMessage.text("请输入需要转ln的地图setID，或先查询一张谱面").finish(reply_to=True)
@@ -164,7 +169,8 @@ async def _(event: Event, msg: CommandArgs):
     osz_path = await convert_mania_map(options)
     if not osz_path:
         await UniMessage.text("未找到该地图，请检查是否搞混了mapID与setID").finish(reply_to=True)
-    remember_set(event, set_id)
+    if explicit:
+        remember_set(event, set_id)
     try:
         await UniMessage.file(path=osz_path.absolute(), name=osz_path.name).send()
     except ActionFailed:

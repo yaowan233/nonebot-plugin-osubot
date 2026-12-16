@@ -1,4 +1,4 @@
-from nonebot.params import T_State
+from nonebot.params import Depends, T_State
 from nonebot.internal.adapter import Event
 from nonebot_plugin_alconna import UniMessage
 
@@ -12,7 +12,7 @@ from ..api import get_user_scores
 from ..exceptions import NetworkError
 from ..beatmap_validation import SuspiciousBeatmapError
 from ..draw.score import cal_score_info, draw_selected_score
-from .map_context import remember_map
+from .map_context import remember_map, track_score_map
 
 recent = osu_command("recent", aliases={"r", "re", "RE", "Re", "rE"})
 pr = osu_command("pr", aliases={"p", "pass", "PR", "Pr", "pR"})
@@ -50,10 +50,15 @@ async def _draw_recent_list(state: T_State, include_fails: bool, project: str, e
             scores = scores[low - 1 : high]
         if not scores:
             raise NetworkError("未查询到游玩记录")
+        request = state.get("score_map_request")
         if event is not None and len(scores) == 1:
+            if request:
+                request.select(scores[0].beatmap.id, scores[0].beatmap.set_id)
             image, score = await draw_selected_score(scores[0], state["user"], state["is_lazer"], mode, state["source"])
-            remember_map(event, score.beatmap.id, score.beatmap.set_id)
+            remember_map(event, score.beatmap.id, score.beatmap.set_id, request=request)
             return image
+        if request:
+            request.select(None)
         return await draw_pfm(project, state["user"], scores, scores, mode, source=state["source"], low_bound=low)
     except (NetworkError, SuspiciousBeatmapError) as e:
         mods = f" mod:{state['mods']}" if state["mods"] else ""
@@ -62,7 +67,7 @@ async def _draw_recent_list(state: T_State, include_fails: bool, project: str, e
         ).finish(reply_to=True)
 
 
-@recent_list.handle(parameterless=[split_msg()])
+@recent_list.handle(parameterless=[Depends(track_score_map), split_msg()])
 async def _recent_list(event: Event, state: T_State):
     if "error" in state:
         await UniMessage.text(state["error"]).finish(reply_to=True)
@@ -72,7 +77,7 @@ async def _recent_list(event: Event, state: T_State):
     await UniMessage.image(raw=pic).finish(reply_to=True)
 
 
-@pass_list.handle(parameterless=[split_msg()])
+@pass_list.handle(parameterless=[Depends(track_score_map), split_msg()])
 async def _pass_list(event: Event, state: T_State):
     if "error" in state:
         await UniMessage.text(state["error"]).finish(reply_to=True)
@@ -94,6 +99,7 @@ async def _recent_score(event: Event, state: T_State, *, include_fails: bool):
     maximum = 100 if state["command_name"] in {"r", "p"} else 200
     if not 1 <= index <= maximum:
         await UniMessage.text(f"仅支持查询最近1-{maximum}条成绩").finish(reply_to=True)
+    request = state.get("score_map_request")
     try:
         data, map_id, set_id = await draw_score(
             "recent" if include_fails else "pr",
@@ -105,21 +111,22 @@ async def _recent_score(event: Event, state: T_State, *, include_fails: bool):
             state["source"],
             index,
             return_context=True,
+            on_map_selected=request.select if request else None,
         )
     except (NetworkError, SuspiciousBeatmapError) as e:
         mods = f" mod:{state['mods']}" if state["mods"] else ""
         await UniMessage.text(
             f"在查找用户：{state['username']} {mode}模式{mods} 最近第{index}个成绩时 {str(e)}"
         ).finish(reply_to=True)
-    remember_map(event, map_id, set_id)
+    remember_map(event, map_id, set_id, request=request)
     await UniMessage.image(raw=data).finish(reply_to=True)
 
 
-@recent.handle(parameterless=[split_msg()])
+@recent.handle(parameterless=[Depends(track_score_map), split_msg()])
 async def _recent(event: Event, state: T_State):
     await _recent_score(event, state, include_fails=True)
 
 
-@pr.handle(parameterless=[split_msg()])
+@pr.handle(parameterless=[Depends(track_score_map), split_msg()])
 async def _pr(event: Event, state: T_State):
     await _recent_score(event, state, include_fails=False)

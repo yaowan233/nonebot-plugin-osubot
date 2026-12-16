@@ -4,7 +4,7 @@ from nonebot_plugin_alconna import UniMessage
 
 from .registration import osu_command
 from .utils import split_msg
-from .map_context import get_last_map_id, get_last_set_id, remember_map, remember_set
+from .map_context import resolve_map_context, remember_map, remember_set
 from ..api import get_beatmapset_preview_audio, get_preview_audio, osu_api
 from ..exceptions import NetworkError
 
@@ -60,13 +60,11 @@ async def _audio(event: Event, state: T_State):
                     remember_map(event, explicit_id, sid)
         else:
             # 未带 ID 时复用上下文：优先上一次 map 的 bid，其次上一次 bmap 的 sid
-            last_map = get_last_map_id(event)
-            if last_map:
-                voice = await get_preview_audio(int(last_map))
-            if not voice:
-                last_set = await get_last_set_id(event)
-                if last_set:
-                    voice = await get_beatmapset_preview_audio(int(last_set))
+            context = await resolve_map_context(event)
+            if context.map_id:
+                voice = await get_preview_audio(int(context.map_id))
+            if not voice and (last_set := await context.resolve_set_id()):
+                voice = await get_beatmapset_preview_audio(int(last_set))
     except NetworkError as e:
         await UniMessage.text(f"谱面试听失败：{str(e)}").finish(reply_to=True)
         return

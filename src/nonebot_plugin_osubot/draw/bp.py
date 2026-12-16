@@ -1,5 +1,6 @@
 import asyncio
 import json
+from collections.abc import Callable
 from copy import copy
 import threading
 from datetime import datetime, timedelta, timezone
@@ -103,6 +104,7 @@ async def draw_bp(
     source: str,
     *,
     single_if_unique: bool = False,
+    on_map_selected: Callable[[int | None, int | None], None] | None = None,
     exclude_days: int = 0,
 ) -> BytesIO | tuple[BytesIO, UnifiedScore]:
     info_task = asyncio.create_task(get_user_info_data(uid, mode, source, use_score_cache=True))
@@ -120,7 +122,13 @@ async def draw_bp(
             source,
             exclude_days=exclude_days,
         )
-        if single_if_unique and len(selected) == 1:
+        single = single_if_unique and len(selected) == 1
+        if on_map_selected is not None:
+            if single:
+                on_map_selected(selected[0].beatmap.id, selected[0].beatmap.set_id)
+            else:
+                on_map_selected(None, None)
+        if single:
             return await draw_selected_score(selected[0], uid, is_lazer, mode, source, info_task)
         info = await info_task
     except BaseException:

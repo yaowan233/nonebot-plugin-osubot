@@ -9,7 +9,7 @@ from nonebot_plugin_orm import get_session
 from nonebot_plugin_alconna import UniMessage
 
 from .registration import CommandArgs, osu_command
-from .map_context import get_last_map_id
+from .map_context import resolve_map_id
 from ..api import get_server
 from ..utils import parse_score_link
 from ..bindings import find_binding
@@ -40,9 +40,20 @@ class ReplayQuery:
     score_select: str | None = None
     include_fails: bool = False
 
+    @property
+    def needs_map(self) -> bool:
+        return self.score_select == "best" and self.bid is None and self.score_id is None
+
 
 def parse_replay_query(text: str, *, default_bid: str | None = None) -> ReplayQuery:
     """A lone ID is a score; a player plus map ID selects that map's best."""
+    query = _parse_replay_args(text)
+    if query.needs_map:
+        query.bid = default_bid
+    return validate_replay_query(query)
+
+
+def _parse_replay_args(text: str) -> ReplayQuery:
     query = ReplayQuery()
     text = text.strip().replace("：", ":").replace("＝", "=")
     values: dict[str, str] = {}
@@ -98,9 +109,7 @@ def parse_replay_query(text: str, *, default_bid: str | None = None) -> ReplayQu
             query.duration = float(values["duration"])
         except ValueError as error:
             raise ValueError("duration 应为 0 到 30 之间的秒数") from error
-    if query.score_select == "best" and query.bid is None and query.score_id is None:
-        query.bid = default_bid
-    return validate_replay_query(query)
+    return query
 
 
 def validate_replay_query(query: ReplayQuery) -> ReplayQuery:
@@ -182,7 +191,11 @@ async def _handle_local_replay(bot, event, files, local, options):
 @replay_analysis.handle()
 async def _replay(event: Event, arg: CommandArgs):
     try:
-        query = parse_replay_query(arg.extract_plain_text(), default_bid=get_last_map_id(event))
+        query = _parse_replay_args(arg.extract_plain_text())
+        implicit = query.needs_map
+        if implicit:
+            query.bid = await resolve_map_id(event)
+        validate_replay_query(query)
         if query.score_id is None:
             if query.user is None:
                 binding = await find_binding("osu", str(event.get_user_id()), session_factory=get_session)
@@ -204,7 +217,7 @@ async def _replay(event: Event, arg: CommandArgs):
             times=query.times,
             duration=query.duration,
         )
-        message = replay_result_message(preview, event, query.bid)
+        message = replay_result_message(preview, event, query.bid, remember=not implicit)
     except (ValueError, CorePreviewError) as error:
         await UniMessage.text(f"{error}\n发送 /oh 回放 查看用法。目标成绩需有可访问的回放。").finish(reply_to=True)
     await message.finish(reply_to=True)

@@ -1,3 +1,4 @@
+from nonebot.params import Depends
 from nonebot.typing import T_State
 from nonebot.internal.adapter import Event
 from nonebot_plugin_alconna import UniMessage
@@ -9,7 +10,7 @@ from ..utils import NGM
 from .utils import split_msg
 from ..exceptions import NetworkError
 from ..draw import draw_bp, draw_score
-from .map_context import remember_map
+from .map_context import remember_map, track_score_map
 
 bp = osu_command("bp", aliases={"b", "best", "bestperformance"})
 pfm = osu_command("pfm", aliases={"bs", "bplist", "bl", "bests", "bps"})
@@ -17,7 +18,7 @@ tbp = osu_command("tbp", aliases={"t", "nb", "todaybp", "todaybest", "tdp"})
 first = osu_command("first", aliases={"firsts", "fs", "榜一", "第一名"})
 
 
-@bp.handle(parameterless=[split_msg()])
+@bp.handle(parameterless=[Depends(track_score_map), split_msg()])
 async def _bp(event: Event, state: T_State):
     if "error" in state:
         await UniMessage.text(state["error"]).finish(reply_to=True)
@@ -34,6 +35,7 @@ async def _bp(event: Event, state: T_State):
     best = int(best)
     if best <= 0 or best > 200:
         await UniMessage.text("只允许查询bp 1-200 的成绩").finish(reply_to=True)
+    request = state.get("score_map_request")
     try:
         data, map_id, set_id = await draw_score(
             "bp",
@@ -45,17 +47,18 @@ async def _bp(event: Event, state: T_State):
             state["source"],
             best=best,
             return_context=True,
+            on_map_selected=request.select if request else None,
         )
     except NetworkError as e:
         mods = f" mod:{state['mods']}" if state["mods"] else ""
         await UniMessage.text(
             f"在查找用户：{state['username']} {NGM[state['mode']]}模式 bp{best}{mods} 时 {str(e)}"
         ).finish(reply_to=True)
-    remember_map(event, map_id, set_id)
+    remember_map(event, map_id, set_id, request=request)
     await UniMessage.image(raw=data).finish(reply_to=True)
 
 
-@pfm.handle(parameterless=[split_msg()])
+@pfm.handle(parameterless=[Depends(track_score_map), split_msg()])
 async def _pfm(event: Event, state: T_State):
     if "error" in state:
         await UniMessage.text(state["error"]).finish(reply_to=True)
@@ -66,6 +69,7 @@ async def _pfm(event: Event, state: T_State):
     low, high = int(ls[0]), int(ls[1])
     if not 0 < low <= high <= 200:
         await UniMessage.text("仅支持查询bp1-200").finish(reply_to=True)
+    request = state.get("score_map_request")
     try:
         data = await draw_bp(
             "bp",
@@ -79,10 +83,11 @@ async def _pfm(event: Event, state: T_State):
             state["query"],
             state["source"],
             single_if_unique=state["command_name"] in {"b", "bp", "bs", "bestperformance"},
+            on_map_selected=request.select if request else None,
         )
         if isinstance(data, tuple):
             data, score = data
-            remember_map(event, score.beatmap.id, score.beatmap.set_id)
+            remember_map(event, score.beatmap.id, score.beatmap.set_id, request=request)
     except NetworkError as e:
         mods = f" mod:{state['mods']}" if state["mods"] else ""
         await UniMessage.text(
