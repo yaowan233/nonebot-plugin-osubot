@@ -438,7 +438,6 @@ def test_info_svg_keeps_pp_unit_and_bp_shade_clear_of_content():
     svg, height = build_info_svg(payload)
 
     assert "资料徽章 ·" not in svg
-    assert 'data-gradient-start="#fbef78" data-gradient-end="#9792e7"' in svg
     assert ">中国排名</text>" in svg
     assert ">#2</text>" in svg
     import xml.etree.ElementTree as ET
@@ -908,6 +907,22 @@ def test_profile_stat_rows_have_equal_padding_between_rules():
     upper, middle, lower = rules
     assert abs((middle - upper) - (lower - middle)) <= 1
     assert abs((labels[0] - upper) - (labels[1] - middle)) <= 1
+
+
+@pytest.mark.parametrize(
+    ("rank", "percent", "history"),
+    [(347614, 0.16, [347935, 347614]), (3, 0.00001, [3, 3]), (12345678, None, [])],
+)
+def test_profile_global_rank_uses_the_trend_endpoint_gradient(rank, percent, history):
+    import xml.etree.ElementTree as ET
+    from nonebot_plugin_osubot.draw.info_svg import build_info_svg
+    from nonebot_plugin_osubot.draw.player_card import HISTORY_RANK
+
+    stats = {"global_rank": rank, "global_rank_percent": percent}
+    svg, _ = build_info_svg({"statistics": stats, "rank_history": history})
+    nodes = ET.fromstring(svg).iter("{http://www.w3.org/2000/svg}text")
+    gradients = [n.get("data-gradient-stops") for n in nodes if n.text == f"#{rank:,}"]
+    assert gradients == [" ".join(HISTORY_RANK)] * (2 if history else 1)
 
 
 @pytest.mark.parametrize(

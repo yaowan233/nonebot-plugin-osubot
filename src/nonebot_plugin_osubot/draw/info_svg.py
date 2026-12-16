@@ -12,7 +12,7 @@ from functools import lru_cache
 from PIL import Image, ImageChops, ImageEnhance, ImageFilter, ImageOps
 
 from .player_card import COUNTRIES, MUTED, change, flag_uri, frame, grade, line, masthead, metric, mods_row, photo, star
-from .player_card import HISTORY_RANK, LUSTROUS, rank_text
+from .player_card import HISTORY_RANK
 from .svg_components import grade_letters, gradient_text, image, number, text
 from .player_card import fit_text, fitted_text, headline, level_seal, supporter_hearts, text_width, truncate_text
 from .svg_render import font_for_text, render_svg_jpeg_async, trim_horizontal_bars, text_width as font_width
@@ -93,9 +93,9 @@ def _identity(user):
     for i, (x, label, value, key) in enumerate(items):
         width = dividers[i] - rank_padding - x if i in (1, 2) else RIGHT - x
         parts.append(text(x, 352 if i == 0 else 365, label, 22, opacity=0.88))
-        if key == "rank_change" and rank and stats.get("global_rank_percent") is not None:
+        if key == "rank_change" and rank:
             size = fit_text(value, width, 66, 12, font_kind="torus-bold")
-            parts.append(rank_text(x, 435, value, size, stats, font_kind="torus-bold"))
+            parts.append(gradient_text(x, 435, value, size, *HISTORY_RANK, font_kind="torus-bold"))
         elif i == 0:
             whole, dot, fraction = value.partition(".")
             integer_size = fit_text(whole, 256, 80, 32, font_kind="torus-bold")
@@ -183,7 +183,7 @@ def _trend(user):
     start_rank, end_rank = f"#{number(ranks[0])}", f"#{number(ranks[-1])}"
     if flat:
         size = fit_text(end_rank, 218, 46, 15, font_kind="torus-bold")
-        parts.append(gradient_text(84, 660, end_rank, size, *LUSTROUS, font_kind="torus-bold"))
+        parts.append(gradient_text(84, 660, end_rank, size, *HISTORY_RANK, font_kind="torus-bold"))
     else:
         size = fit_text(start_rank + end_rank, 146, 41, 12, font_kind="torus-semibold")
         font = font_for_text(start_rank, size, font_kind="torus-semibold")
