@@ -1,6 +1,17 @@
 from types import SimpleNamespace
 
 
+def test_match_time_range_preserves_offsets_and_handles_utc_suffix():
+    from nonebot_plugin_osubot.draw.match_history import _format_time_range
+
+    match = {"start_time": "2026-07-22T10:00:00Z", "end_time": "2026-07-22T11:30:00+00:00"}
+    assert _format_time_range(match) == ("2026/07/22 10:00—11:30", "1h 30m")
+    assert _format_time_range({"start_time": "2026-07-22T18:00:00+08:00"}) == (
+        "2026/07/22 18:00—进行中",
+        "进行中",
+    )
+
+
 def test_prepare_match_data_builds_team_scoreboard_and_normalizes_mods():
     from nonebot_plugin_osubot.draw.match_history import prepare_match_data
 

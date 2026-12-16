@@ -13,7 +13,7 @@ from PIL import Image, ImageDraw
 from ..api import api_info
 from ..rating_query import RatingData, RatingGame, RatingUser, fetch_rating_data, select_games
 from ..schema.user import UserCompact
-from ..schema.match import Game, Match
+from ..schema.match import Game, Match, parse_match_times
 from .utils import crop_bg, draw_fillet, open_user_icon, draw_rounded_rectangle
 from .score import _image_data_uri, _owner_avatar_data
 from .rating_svg import render_rating_svg
@@ -81,10 +81,11 @@ async def draw_rating_legacy(match_id: str, algorithm: str = "osuplus") -> bytes
         draw.text((1020, 130), f"{match_title}", font=Torus_SemiBold_40, anchor="mm")
 
     # 绘制时间
+    start, end = parse_match_times(match_info.match)
+    end_time = end.strftime("%H:%M") if end else "进行中"
     draw.text(
         (1020, 220),
-        f"{datetime.fromisoformat(match_info.match['start_time']).strftime('%Y-%m-%d %H:%M')} - "
-        f"{datetime.fromisoformat(match_info.match['end_time']).strftime('%H:%M')}",
+        f"{start:%Y-%m-%d %H:%M} - {end_time}",
         font=Torus_SemiBold_25,
         anchor="mm",
     )
@@ -351,14 +352,13 @@ async def draw_rating(
     title = name_match.group(1) if name_match else match_name
     red_name = name_match.group(2) if name_match else "红队"
     blue_name = name_match.group(3) if name_match else "蓝队"
-    start_time = datetime.fromisoformat(match_info.match["start_time"])
-    end_value = match_info.match.get("end_time")
-    end_time = datetime.fromisoformat(end_value).strftime("%H:%M") if end_value else "进行中"
+    start, end = parse_match_times(match_info.match)
+    end_time = end.strftime("%H:%M") if end else "进行中"
 
     data = {
         "match_id": match_id,
         "title": title,
-        "time_range": f"{start_time.strftime('%Y/%m/%d %H:%M')}—{end_time}",
+        "time_range": f"{start:%Y/%m/%d %H:%M}—{end_time}",
         "team_type": team_type,
         "algorithm": algorithm.upper(),
         "game_count": len(games),

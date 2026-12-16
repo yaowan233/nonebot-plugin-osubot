@@ -114,7 +114,10 @@ async def test_rating_all_totals_use_only_retained_rounds(room, monkeypatch):
     stamp = "2026-01-01T00:00:00Z"
     raw = {"users": users, "match": {"start_time": stamp, "name": "Test"}, "events": []}
     if room:
-        raw.update(room={"name": "Test", "starts_at": stamp, "type": "team_versus"}, playlist_items=[])
+        raw.update(
+            room={"name": "Test", "starts_at": stamp, "ends_at": "2026-01-01T01:30:00Z", "type": "team_versus"},
+            playlist_items=[],
+        )
     for i in range(1, 6):
         scores = [
             {"user_id": 1, "score": i * 10000, "mods": ["EZ"], "match": {"team": "red"}},
@@ -148,6 +151,7 @@ async def test_rating_all_totals_use_only_retained_rounds(room, monkeypatch):
         "r123" if room else "123", return_data=True, skip=1, ignore=1, remove=(3,), easy=2.0
     )
     assert ("/rooms/123/events" if room else "/matches/123") in api.await_args.args[1]
+    assert data["time_range"] == ("2026/01/01 00:00—01:30" if room else "2026/01/01 00:00—进行中")
     assert data["game_count"] == 2
     assert data["red_wins"] == data["blue_wins"] == 1
     assert data["red_players"][0]["total_score"] == 120000

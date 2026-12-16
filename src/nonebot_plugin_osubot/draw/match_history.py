@@ -1,12 +1,11 @@
 import re
 import asyncio
 from pathlib import Path
-from datetime import datetime
 from statistics import mode
 
 from ..api import api_info
 from ..match_room import convert_room_to_match, is_room_response
-from ..schema.match import Match
+from ..schema.match import Match, parse_match_times
 from .image_utils import compress_jpeg
 from .match_svg import render_match_svg
 from .native_assets import image_source_data_uri
@@ -36,11 +35,9 @@ def _match_names(name: str) -> tuple[str, str, str]:
 
 def _format_time_range(match: dict) -> tuple[str, str]:
     """格式化比赛时间范围和持续时间文本"""
-    start = datetime.fromisoformat(match["start_time"])
-    end_value = match.get("end_time")
-    if not end_value:
+    start, end = parse_match_times(match)
+    if end is None:
         return f"{start:%Y/%m/%d %H:%M}—进行中", "进行中"
-    end = datetime.fromisoformat(end_value)
     duration = int((end - start).total_seconds())
     hours, remainder = divmod(max(duration, 0), 3600)
     minutes = remainder // 60

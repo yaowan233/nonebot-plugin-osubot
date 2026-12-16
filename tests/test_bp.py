@@ -3,7 +3,7 @@
 import base64
 import pytest
 import importlib
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from io import BytesIO
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -427,18 +427,28 @@ async def test_tbp_success(app: App, command, days):
     assert mock_draw.call_args[0][7] == days
 
 
+@pytest.fixture
+def tbp_now():
+    """固定 UTC 主机时间，成绩则和 UnifiedScore 一样使用无时区的 UTC+8 时间。"""
+    utc_now = datetime(2026, 1, 1, 16, 30, tzinfo=timezone.utc)
+    with patch("nonebot_plugin_osubot.draw.bp.datetime") as clock:
+        clock.now.side_effect = lambda tz=None: utc_now.astimezone(tz) if tz else utc_now.replace(tzinfo=None)
+        yield datetime(2026, 1, 2, 0, 30)
+
+
 @pytest.mark.asyncio
-async def test_tbp_one_day_filter_uses_exact_24_hours(app: App):
+async def test_tbp_one_day_filter_uses_exact_24_hours(app: App, tbp_now):
     """day=1 只保留最近 24 小时内的最佳成绩。"""
     draw_bp_module = importlib.import_module("nonebot_plugin_osubot.draw.bp")
-    recent = SimpleNamespace(ended_at=datetime.now() - timedelta(hours=23), mods=[])
-    expired = SimpleNamespace(ended_at=datetime.now() - timedelta(hours=25), mods=[])
+    recent = SimpleNamespace(ended_at=tbp_now - timedelta(hours=23), mods=[])
+    cutoff = SimpleNamespace(ended_at=tbp_now - timedelta(hours=24), mods=[])
+    expired = SimpleNamespace(ended_at=tbp_now - timedelta(hours=25), mods=[])
 
     with (
         patch.object(
             draw_bp_module,
             "get_user_scores",
-            new=AsyncMock(return_value=[recent, expired]),
+            new=AsyncMock(return_value=[recent, cutoff, expired]),
         ),
         patch.object(draw_bp_module, "cal_score_info", side_effect=lambda _, score, __: score),
         patch.object(draw_bp_module, "get_user_info_data", new=AsyncMock(return_value=SimpleNamespace())),
@@ -454,16 +464,16 @@ async def test_tbp_one_day_filter_uses_exact_24_hours(app: App):
 
 
 @pytest.mark.asyncio
-async def test_tbp_applies_date_mods_and_range_in_order(app: App):
+async def test_tbp_applies_date_mods_and_range_in_order(app: App, tbp_now):
     """Recent BP queries keep their Mods and BP range filters."""
     draw_bp_module = importlib.import_module("nonebot_plugin_osubot.draw.bp")
     recent_hd = SimpleNamespace(
-        ended_at=datetime.now() - timedelta(hours=1),
+        ended_at=tbp_now - timedelta(hours=1),
         mods=[SimpleNamespace(acronym="HD")],
     )
-    recent_nm = SimpleNamespace(ended_at=datetime.now() - timedelta(hours=2), mods=[])
+    recent_nm = SimpleNamespace(ended_at=tbp_now - timedelta(hours=2), mods=[])
     expired_hd = SimpleNamespace(
-        ended_at=datetime.now() - timedelta(days=2),
+        ended_at=tbp_now - timedelta(days=2),
         mods=[SimpleNamespace(acronym="HD")],
     )
 
