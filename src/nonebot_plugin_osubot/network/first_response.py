@@ -11,7 +11,7 @@ import httpx
 from nonebot.log import logger
 
 from .auto_retry import RetryPolicy
-from .manager import network_manager
+from .manager import mirror_network_manager
 
 
 @dataclass
@@ -121,7 +121,10 @@ class MirrorRacer:
             response = await client.get(url, timeout=timeout)
         except asyncio.CancelledError:
             raise
-        except httpx.HTTPError as error:
+        except (httpx.HTTPError, ValueError) as error:
+            # AnyIO reports an HTTP/2 stream over-release outside httpx's error hierarchy.
+            if isinstance(error, ValueError) and str(error) != "semaphore released too many times":
+                raise
             logger.debug(f"镜像请求失败: {url} ({error})")
             response = None
         result = _FetchResult(url=url, response=response, latency=max(0.0, self._clock() - started_at))
@@ -175,7 +178,7 @@ class MirrorRacer:
 
 
 mirror_racer = MirrorRacer(
-    network_manager.get_client,
+    mirror_network_manager.get_client,
     preferred_hosts=("dl.sayobot.cn",),
     fallback_hosts=("catboy.best",),
 )

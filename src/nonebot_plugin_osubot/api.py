@@ -13,7 +13,7 @@ from nonebot import get_plugin_config
 from httpx import HTTPError, Response, TimeoutException
 from typing_extensions import TypedDict
 
-from .network.manager import image_network_manager, network_manager
+from .network.manager import image_network_manager, mirror_network_manager, network_manager
 from .network.scheduler import ApiQueueFull, OsuApiScheduler
 from .schema.beatmapsets import BeatmapSets
 from .utils import FGM, extract_user_id
@@ -133,7 +133,7 @@ async def safe_async_post(url, headers=None, data=None, json=None) -> Response |
 
 async def close_osu_api_network() -> None:
     await osu_api_scheduler.close()
-    await asyncio.gather(network_manager.close(), image_network_manager.close())
+    await asyncio.gather(network_manager.close(), image_network_manager.close(), mirror_network_manager.close())
 
 
 # ===========================================================================

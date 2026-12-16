@@ -105,6 +105,71 @@ async def test_mirror_racer_continues_after_http_error(after_nonebot_init):
 
 
 @pytest.mark.asyncio
+async def test_mirror_pool_is_reused_without_http2_and_closed_at_shutdown(monkeypatch):
+    from unittest.mock import AsyncMock, Mock
+    from nonebot_plugin_osubot import api
+    from nonebot_plugin_osubot.network import manager
+    from nonebot_plugin_osubot.network.first_response import mirror_racer
+
+    main_client = AsyncMock()
+    downloads = AsyncMock()
+    url = "https://mirror.example/map"
+    downloads.get.return_value = _response(200, url)
+    create = Mock(return_value=downloads)
+    monkeypatch.setattr(manager, "AsyncClient", create)
+    monkeypatch.setattr(manager.network_manager, "_client", main_client)
+    monkeypatch.setattr(manager.mirror_network_manager, "_client", None)
+    monkeypatch.setattr(manager.image_network_manager, "close", AsyncMock())
+    monkeypatch.setattr(api.osu_api_scheduler, "close", AsyncMock())
+    monkeypatch.setattr(mirror_racer, "_health", {})
+
+    try:
+        for _ in range(2):
+            await api.get_first_response([url])
+    finally:
+        await api.close_osu_api_network()
+
+    main_client.get.assert_not_awaited()
+    create.assert_called_once()
+    assert create.call_args.kwargs["http2"] is False
+    assert downloads.get.await_count == 2
+    downloads.aclose.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_mirror_racer_falls_back_on_semaphore_over_release(monkeypatch, tmp_path):
+    from unittest.mock import AsyncMock
+    from nonebot_plugin_osubot import file
+    from nonebot_plugin_osubot.network.first_response import mirror_racer
+
+    monkeypatch.setattr(file, "map_path", tmp_path)
+    monkeypatch.setattr(mirror_racer, "_health", {})
+    attempted = []
+
+    async def transport(request: httpx.Request):
+        attempted.append(request.url.host)
+        if request.url.host == "osu.ppy.sh":
+            raise ValueError("semaphore released too many times")
+        return httpx.Response(200, content=b"osu file format v14")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(transport)) as client:
+        monkeypatch.setattr(mirror_racer, "_client_provider", AsyncMock(return_value=client))
+        path = await file.ensure_osu_file(123, 456)
+
+    assert attempted == ["osu.ppy.sh", "osu.direct"]
+    assert path.read_bytes() == b"osu file format v14"
+
+
+@pytest.mark.asyncio
+async def test_mirror_racer_propagates_unrelated_value_errors(mirror_client):
+    from nonebot_plugin_osubot.network.first_response import get_first_response
+
+    mirror_client.get.side_effect = ValueError("invalid request")
+    with pytest.raises(ValueError, match="invalid request"):
+        await get_first_response(["https://mirror.example/map"])
+
+
+@pytest.mark.asyncio
 async def test_cancelling_mirror_race_cleans_up_every_request(after_nonebot_init):
     from nonebot_plugin_osubot.network.first_response import MirrorRacer
 
