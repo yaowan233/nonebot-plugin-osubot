@@ -439,7 +439,6 @@ async def render_score_template(
         **analysis,
         "ss_ratio": display_pp / analysis["ss_pp"] if analysis.get("ss_pp", 0) > 0 else None,
         "dimensions": dimensions(original, mapinfo, mode, attributes, rate),
-        "beat_ms": 60000 / bpm if bpm and bpm > 0 else None,
         "original_stars": original_stars,
         "hit_length": calc_songlen(active_length / rate) if active_length else None,
         "passes": getattr(mapinfo, "passcount", None),

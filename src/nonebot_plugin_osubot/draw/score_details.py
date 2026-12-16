@@ -25,7 +25,7 @@ def dimensions(
         if attributes.radius:
             details["CS"] = f"半径 {attributes.radius:.1f} px"
         if attributes.preempt_ms:
-            details["AR"] = f"预读 {attributes.preempt_ms / rate:.0f} ms"
+            details["AR"] = f"提前 {attributes.preempt_ms / rate:.0f} ms 出现"
         if attributes.great_window_ms:
             details["OD"] = f"判定 ±{attributes.great_window_ms / rate:.1f} ms"
     rows = []

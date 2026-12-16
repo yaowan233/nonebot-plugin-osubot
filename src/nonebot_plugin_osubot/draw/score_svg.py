@@ -51,11 +51,8 @@ def _render_map_strip(data):
         )
     else:
         status_badge = ""
-    tempo = f"{data['bpm']} BPM" if data.get("bpm") else ""
-    if data.get("beat_ms"):
-        tempo += f"  ({data['beat_ms']:.0f} ms/拍)"
     facts = [
-        tempo,
+        f"{data['bpm']} BPM" if data.get("bpm") else "",
         data.get("length"),
         f"{data['objects']} 物件" if data.get("objects") else "",
     ]

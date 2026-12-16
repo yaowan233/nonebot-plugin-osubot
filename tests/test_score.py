@@ -527,7 +527,8 @@ async def test_score_calculation_and_cover_fetch_overlap(tmp_path, monkeypatch):
     assert data["stars"] == "5.10"
     assert data["ss_ratio"] == 0.75
     assert data["fc_pp"] == 350
-    assert data["beat_ms"] == pytest.approx(60000 / 180)
+    assert data["bpm"] == "180"
+    assert "beat_ms" not in data
     assert data["dimensions"][1] == {"key": "AR", "before": 9, "after": 9}
 
 

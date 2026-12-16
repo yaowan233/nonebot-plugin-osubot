@@ -116,11 +116,12 @@ def test_score_shows_mod_adjusted_timings_once(mod, speed, expected_ar, expected
     current = with_mods(copy(original), None, mods)
     attributes = SimpleNamespace(radius=36.5, preempt_ms=600, great_window_ms=31.5)
     rows = dimensions(original, current, 0, attributes, clock_rate(mods))
-    svg = build_score_svg({"dimensions": rows, "bpm": current.bpm, "beat_ms": 60000 / current.bpm})
-    assert f"预读 {expected_ar} ms" in svg
+    svg = build_score_svg({"dimensions": rows, "bpm": f"{current.bpm:g}", "length": "1:00"})
+    assert f"提前 {expected_ar} ms 出现" in svg
     assert f"判定 ±{expected_od:.1f} ms" in svg
     assert "半径 36.5 px" in svg
-    assert f"{60000 / current.bpm:.0f} ms/拍" in svg
+    assert f"{current.bpm:g} BPM  ·  1:00" in svg
+    assert "ms/拍" not in svg
 
 
 def test_lazer_details_are_separate_from_main_judgements():
