@@ -170,7 +170,7 @@ def _fc_statistics(score: UnifiedScore, objects: int) -> tuple[dict, float] | No
     maximum = score.maximum_statistics or {}
     if mode == 2:
         # Tiny droplets affect accuracy, but do not break a catch combo.
-        if not score.passed and not maximum.get("great"):
+        if not score.passed and (not maximum.get("great") or score.score_version == "stable"):
             return None
         fruits = maximum.get("great") or stats.get("great", 0) + stats.get("miss", 0)
         drops = maximum.get("large_tick_hit") or stats.get("large_tick_hit", 0) + stats.get("large_tick_miss", 0)
@@ -192,8 +192,10 @@ def _fc_statistics(score: UnifiedScore, objects: int) -> tuple[dict, float] | No
     lower = sum(hits.values())
     played = stats.get(best, 0) + lower + stats.get("miss", 0)
     total = maximum.get(best) or (played if score.passed else 0)
-    if mode == 0 and objects:
+    if objects and (mode == 0 or not score.passed):
         total = objects
+    elif not score.passed and score.score_version == "stable" and total == played:
+        return None
     if not total or total < played:
         return None
     hits[best] = total - lower
@@ -201,7 +203,10 @@ def _fc_statistics(score: UnifiedScore, objects: int) -> tuple[dict, float] | No
         for key in ("slider_tail_hit", "large_tick_hit"):
             hits[key] = maximum.get(key) or stats.get(key, 0)
     lost = sum((6 - weight) * hits[key] for key, weight in weights.items())
-    return hits, 100 * (1 - lost / (6 * total))
+    max_points = 300 * total
+    if mode == 0 and score.score_version != "stable" and not any(mod.acronym == "CL" for mod in score.mods):
+        max_points += 150 * hits["slider_tail_hit"] + 30 * hits["large_tick_hit"]
+    return hits, 100 * (1 - 50 * lost / max_points)
 
 
 def score_projections(score: UnifiedScore, path: str, source: str, objects: int) -> tuple[float | None, float]:
@@ -209,7 +214,13 @@ def score_projections(score: UnifiedScore, path: str, source: str, objects: int)
     score = normalize_score_for_pp(score, source)
     mode = score.ruleset_id % 4
     base = {"file_path": path, "mode": mode, "mods": score.mods}
-    requests = [{**base, "acc": 100.0, "statistics": score.maximum_statistics}]
+    maximum = dict(score.maximum_statistics or {})
+    if objects and (mode == 0 or (mode in {1, 3} and not score.passed)):
+        maximum["perfect" if mode == 3 else "great"] = objects
+    elif not score.passed and score.score_version == "stable":
+        # A failed stable record may only describe the played prefix.
+        maximum = {}
+    requests = [{**base, "acc": 100.0, "statistics": maximum or None}]
     fc = _fc_statistics(score, objects)
     if fc:
         requests.append({**base, "acc": fc[1], "statistics": fc[0]})
@@ -218,7 +229,9 @@ def score_projections(score: UnifiedScore, path: str, source: str, objects: int)
 
 
 def get_if_pp_ss_pp(score: UnifiedScore, path: str, source: str = "osu") -> tuple:
-    objects = get_osu_calculator().map_attributes(path, score.ruleset_id % 4, score.mods).n_objects
+    mode = score.ruleset_id % 4
+    attributes = get_osu_calculator().map_attributes(path, mode, score.mods)
+    objects = attributes.n_circles if mode == 1 else attributes.n_objects
     fc, ss = score_projections(score, path, source, objects)
     return str(round(fc)) if fc is not None else "—", str(round(ss))
 

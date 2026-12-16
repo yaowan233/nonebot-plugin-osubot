@@ -1,7 +1,8 @@
+import re
 from typing import Annotated, Literal, cast
 
 from arclet.alconna import AllParam
-from nonebot import get_driver
+from nonebot import get_driver, get_plugin_config
 from nonebot.adapters import Bot, Event
 from nonebot.params import Depends
 from nonebot.rule import Rule
@@ -18,6 +19,43 @@ from nonebot_plugin_alconna import (
     namespace,
     on_alconna,
 )
+
+from ..config import Config
+from ..api import get_server
+from ..mods import COMPACT_MODS
+from ..utils import mods2list, parse_mode
+
+_disabled_commands = {cmd.lower().lstrip("/") for cmd in get_plugin_config(Config).osu_disabled_commands}
+_COMPACT = re.compile(r"^(\d+(?:-\d+)?)|#\d+(?:-\d+)?|[:&]\w+|\+[\w,，]+")
+_COMPACT_TRANSLATION = str.maketrans("：＆＃＋", ":&#+")
+_SCORE_OR_MAP = {"bp", "pfm", "recent", "pr", "rl", "pl", "tbp", "first", "score", "scorelist", "map", "bpa", "info"}
+
+
+def _compact_argument(name: str, tail: str) -> bool:
+    if name == "convert" and tail.startswith("--"):
+        return True
+    token = tail.split(maxsplit=1)[0].translate(_COMPACT_TRANSLATION)
+    offset = 0
+    while offset < len(token):
+        match = _COMPACT.match(token, offset)
+        if not match:
+            return False
+        part = match[0]
+        if name in _SCORE_OR_MAP:
+            if part.startswith("+"):
+                mods = mods2list(part[1:])
+                if not mods or not COMPACT_MODS.issuperset(mods):
+                    return False
+            elif part.startswith(":") and parse_mode(part[1:], allow_special=True) is None:
+                return False
+            elif part.startswith("&"):
+                try:
+                    get_server(part[1:])
+                except ValueError:
+                    return False
+        offset = match.end()
+    return True
+
 
 with namespace("osubot") as command_namespace:
     command_namespace.disable_builtin_options = {"help", "shortcut", "completion"}
@@ -60,10 +98,20 @@ def osu_command(
     name: str, *, aliases: set[str] | None = None, takes_args: bool = True, rule: Rule | None = None, priority: int = 11
 ) -> type[AlconnaMatcher]:
     names = {name, *(aliases or ())}
-    heads = {prefix + cmd: cmd for prefix in get_driver().config.command_start for cmd in names}
+    variants = {variant for cmd in names if cmd.isascii() for variant in (cmd.upper(), cmd.capitalize())}
+    aliases = (names | variants) - {name}
+    heads = {
+        prefix + cmd: cmd if cmd in names else cmd.lower()
+        for prefix in get_driver().config.command_start
+        for cmd in names | variants
+    }
 
-    async def literal_head(word: FirstWord, state: T_State) -> bool:
-        if word not in heads:
+    async def literal_head(word: FirstWord, state: T_State, event: Event) -> bool:
+        if word not in heads or heads[word].lower() in _disabled_commands:
+            return False
+        text = event.get_message().extract_plain_text().lstrip()
+        tail = text[len(word) :]
+        if tail and not tail[0].isspace() and not _compact_argument(name, tail):
             return False
         state["canonical_command"] = name
         state["command_name"] = heads[word]

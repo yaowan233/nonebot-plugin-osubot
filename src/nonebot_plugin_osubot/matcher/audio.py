@@ -8,7 +8,7 @@ from .map_context import get_last_map_id, get_last_set_id, remember_map, remembe
 from ..api import get_beatmapset_preview_audio, get_preview_audio, osu_api
 from ..exceptions import NetworkError
 
-audio_preview = osu_command("au", aliases={"a"})
+audio_preview = osu_command("au", aliases={"a", "audio", "song"})
 
 
 async def _bid_to_sid(bid: int) -> int | None:
@@ -36,6 +36,8 @@ async def _fetch_voice(raw_id: int) -> tuple[bytes | None, int | None]:
 
 @audio_preview.handle(parameterless=[split_msg()])
 async def _audio(event: Event, state: T_State):
+    if "error" in state:
+        await UniMessage.text(state["error"]).finish(reply_to=True)
     raw = state.get("target")
     try:
         explicit_id = int(raw) if raw else None
@@ -45,7 +47,11 @@ async def _audio(event: Event, state: T_State):
 
     voice: bytes | None = None
     try:
-        if explicit_id is not None:
+        if state.get("set_id"):
+            voice = await get_beatmapset_preview_audio(int(state["set_id"]))
+            if voice:
+                remember_set(event, state["set_id"])
+        elif explicit_id is not None:
             voice, sid = await _fetch_voice(explicit_id)
             if voice:
                 if sid is None:

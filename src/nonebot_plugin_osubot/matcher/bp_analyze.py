@@ -3,6 +3,7 @@ from nonebot_plugin_alconna import UniMessage
 
 from .registration import osu_command
 from ..utils import NGM
+from ..mods import clock_rate
 from .utils import split_msg
 from ..api import get_server, get_user_scores
 from ..exceptions import NetworkError
@@ -30,11 +31,11 @@ async def _(state: T_State):
     for score in score_ls:
         if not state["is_lazer"] or not server.supports(ServerFeature.SCORE_VERSION):
             score.mods = [mod for mod in score.mods if mod.acronym != "CL"]
-        for mod in score.mods:
-            if mod.acronym == "DT" or mod.acronym == "NC":
-                score.beatmap.total_length /= 1.5
-            if mod.acronym == "HT":
-                score.beatmap.total_length /= 0.75
+        rate = clock_rate(score.mods)
+        if score.beatmap and rate != 1:
+            score.beatmap.total_length /= rate
+            if getattr(score.beatmap, "bpm", None):
+                score.beatmap.bpm *= rate
     if server.supports(ServerFeature.LEGACY_SCORE_RULES):
         score_ls = [cal_score_info(state["is_lazer"], score, state["source"]) for score in score_ls]
     data = await build_bpa_data(score_ls, state["source"], user_id=uid, mode=NGM[state["mode"]])

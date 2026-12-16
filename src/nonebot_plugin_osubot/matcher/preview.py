@@ -35,6 +35,8 @@ def format_estimated_time(seconds: float) -> str:
 
 @generate_preview.handle(parameterless=[split_msg()])
 async def _(event: Event, state: T_State):
+    if "error" in state:
+        await UniMessage.text(state["error"]).finish(reply_to=True)
     osu_id = state["target"] or get_last_map_id(event)
     if not osu_id or not osu_id.isdigit():
         await UniMessage.text("请输入正确的地图mapID，或先查询一张谱面").finish(reply_to=True)
@@ -42,9 +44,9 @@ async def _(event: Event, state: T_State):
         data = await osu_api("map", map_id=int(osu_id))
     except NetworkError as e:
         await UniMessage.text(f"查找map_id:{osu_id} 信息时 {str(e)}").finish(reply_to=True)
-    remember_map_and_set(event, osu_id, data["beatmapset_id"])
     if not (0 <= int(state["mode"]) <= 3):
         await UniMessage.text("模式应为0-3！\n0: std\n1:taiko\n2:ctb\n3: mania").finish()
+    remember_map_and_set(event, osu_id, data["beatmapset_id"])
     state["mode"] = normalize_map_mode(state["mode"], int(data["mode_int"]))
 
     command = state["command_name"]

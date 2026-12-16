@@ -1,6 +1,6 @@
 import asyncio
 from io import BytesIO
-from datetime import datetime, timedelta
+from datetime import datetime
 
 from ..pp import cal_stars
 from ..utils import FGM, NGM, normalize_map_mode
@@ -9,7 +9,7 @@ from ..server import ServerFeature
 from ..exceptions import NetworkError
 from ..mods import get_speed_change_labels
 from ..schema.score import NewStatistics, UnifiedScore, get_score_version
-from ..api import get_map_scores, get_server, get_user_info_data, osu_api
+from ..api import get_map_scores, get_server, get_user_info_data, osu_api, parse_iso_time
 from ..file import ensure_osu_file, get_pfm_img, map_path
 from .score import _player_avatar_data_uri, cal_score_info, filter_map_scores
 from .score_history_svg import render_score_history_svg
@@ -18,7 +18,7 @@ from .svg_render import file_data_uri
 
 
 def _to_datetime(value: str) -> datetime:
-    return datetime.strptime(value.replace("Z", ""), "%Y-%m-%dT%H:%M:%S") + timedelta(hours=8)
+    return parse_iso_time(value)
 
 
 def _to_unified_score(score: NewScore) -> UnifiedScore:
@@ -90,6 +90,7 @@ async def draw_score_history(
     score_range: str | None = None,
     *,
     search_condition: list | None = None,
+    single_if_unique: bool = False,
 ) -> BytesIO:
     map_id = int(map_id)
     map_json = await osu_api("map", map_id=map_id)
@@ -114,6 +115,13 @@ async def draw_score_history(
         end = min(end, total_count)
         scores = scores[start - 1 : end]
 
+    if single_if_unique and len(scores) == 1:
+        from .score import draw_score_pic
+
+        info = await get_user_info_data(uid, mode, source, use_score_cache=True)
+        score = cal_score_info(is_lazer, scores[0], source)
+        return await draw_score_pic(score, info, map_json, "", source)
+
     beatmap = Beatmap(**map_json)
     osu_path = map_path / str(beatmap.beatmapset_id) / f"{map_id}.osu"
     cover_path = map_path / str(beatmap.beatmapset_id) / "cover.jpg"
@@ -133,8 +141,6 @@ async def draw_score_history(
             pass
         speed_changes = get_speed_change_labels(score.mods)
         mod_names = [mod.acronym for mod in score.mods]
-        if "NC" in mod_names and "DT" in mod_names:
-            mod_names.remove("DT")
         star_color, star_text = _star_style(stars)
         return {
             "index": offset,

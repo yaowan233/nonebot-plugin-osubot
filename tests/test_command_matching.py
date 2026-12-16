@@ -148,6 +148,28 @@ async def test_only_the_intended_command_matches(app, text, expected_name, expec
         ("/bp分析：m", "bpa"),
         ("/推荐成就#3", "achrec"),
         ("/rscore", None),
+        ("/b_foo", None),
+        ("/b+foobar", None),
+        ("/b5+HDfoo", None),
+        ("/b:3foo", None),
+        ("/b&foobar", None),
+        ("/bp5+HDHR:3&sb", "bp"),
+        ("/bs+4K", "pfm"),
+        ("/b123abc", None),
+        ("/map2foo", None),
+        ("/b-v2", None),
+        ("/i_foo", None),
+        ("/map!foo", None),
+        ("/best 5", "bp"),
+        ("/bests", "pfm"),
+        ("/recents", "rl"),
+        ("/pass", "pr"),
+        ("/passes", "pl"),
+        ("/scores 123", "scorelist"),
+        ("/audio 123", "au"),
+        ("/BS", "pfm"),
+        ("/s https://osu.ppy.sh/b/123", "score"),
+        ("/map https://osu.ppy.sh/b/123 +HD", "map"),
         ("/s:4", "score"),
         ("/ss:4", "scorelist"),
         ("/infopeppy", None),
@@ -160,9 +182,9 @@ async def test_yumu_aliases_have_unique_exact_routes(app, text, expected):
     matched = []
     async with AsyncExitStack() as stack:
         for matcher in nonebot.get_plugin("nonebot_plugin_osubot").matcher:
-            if matcher.command().meta.hide:
-                continue  # Passive listeners have separate event rules.
+            if matcher.command().meta.hide and matcher.command().command != "beatmap_url":
+                continue
             state = {}
             if await matcher.check_rule(bot, event, state, stack, {}):
-                matched.append(state["canonical_command"])
+                matched.append(state.get("canonical_command", "beatmap_url"))
     assert matched == ([] if expected is None else [expected])

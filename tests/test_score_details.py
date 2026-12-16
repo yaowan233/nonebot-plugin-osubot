@@ -292,3 +292,152 @@ async def test_recent_list_shows_progress_only_for_unfinished_plays(tmp_path, mo
     assert "fail-progress" not in other
     assert height == other_height
     osu_file.assert_not_awaited()
+
+
+def test_catch_progress_uses_same_whole_map_for_both_views(tmp_path):
+    from nonebot_plugin_osubot.draw.score_details import recent_progress, timeline
+
+    score = _score(2, False, great=19, miss=1)
+    score.score_version = "stable"
+    score.maximum_statistics = {"great": 20}
+    score.beatmap = _map(2, max_combo=200)
+    path = tmp_path / "missing.osu"
+    assert recent_progress(score, path) == 0.1
+    assert timeline(path, score, "fruits")["judged_fraction"] == 0.1
+    score.beatmap.convert = True
+    assert timeline(path, score, "osu")["judged_fraction"] is None
+
+
+@pytest.mark.parametrize("classic", [True, False])
+def test_projections_use_whole_chart_and_lazer_slider_weights(monkeypatch, classic):
+    from nonebot_plugin_osubot import pp
+
+    score = _score(0, False, great=123, ok=20)
+    score.score_version = "stable" if classic else "lazer"
+    score.maximum_statistics = {"great": 143 if classic else 573, "slider_tail_hit": 193, "large_tick_hit": 116}
+
+    def batch(requests):
+        ss, fc = requests
+        assert not ss.get("statistics") or ss["statistics"]["great"] == 573
+        assert fc["acc"] == pytest.approx(97.673065 if classic else 98.04238, abs=0.00001)
+        return [SimpleNamespace(pp=479), SimpleNamespace(pp=435)]
+
+    monkeypatch.setattr(pp, "get_osu_calculator", lambda: SimpleNamespace(calculate_many=batch))
+    assert pp.score_projections(score, "unused.osu", "osu", 573) == (435, 479)
+
+
+def test_combined_nc_dt_keeps_custom_rate():
+    from nonebot_plugin_osubot.mods import clock_rate
+    from nonebot_plugin_osubot.schema.score import UnifiedScore
+
+    data = _score().model_dump()
+    data["mods"] = [{"acronym": "DT", "settings": {"speed_change": 1.2}}, {"acronym": "NC"}]
+    score = UnifiedScore(**data)
+    assert [m.acronym for m in score.mods] == ["NC"]
+    assert clock_rate(score.mods) == 1.2
+
+
+@pytest.mark.parametrize("broken", [False, True])
+def test_repeated_failed_scores_share_verified_map_count(tmp_path, monkeypatch, broken):
+    from concurrent.futures import ThreadPoolExecutor
+    from unittest.mock import Mock
+    from nonebot_plugin_osubot.draw import score_details as details
+
+    path = tmp_path / "shared.osu"
+    valid = "[HitObjects]\n3,4,1000,1,0\n3,4,1200,1,0\n3,4,3000,1,0\n"
+    path.write_text("[HitObjects]\n3,4,invalid,1,0\n" if broken else valid)
+    log = Mock()
+    monkeypatch.setattr(details, "logger", log)
+    score = _score(0, False, great=1, miss=1)
+    score.score_version = "stable"
+    score.maximum_statistics = {"great": 2}
+    score.beatmap = _map()
+    validate = Mock(wraps=details.validate_beatmap)
+    checksum = Mock(wraps=details.osu_file_matches_checksum)
+    monkeypatch.setattr(details, "validate_beatmap", validate)
+    monkeypatch.setattr(details, "osu_file_matches_checksum", checksum)
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        assert (
+            list(pool.map(lambda _: details.recent_progress(score, path), range(10)))
+            == [None if broken else 2 / 3] * 10
+        )
+    assert validate.call_count == checksum.call_count == 1
+    assert log.debug.call_count == int(broken)
+    path.write_text(valid + "3,4,3100,1,0\n")
+    assert details.recent_progress(score, path) == 0.5
+    assert validate.call_count == checksum.call_count == 2
+
+
+@pytest.mark.parametrize(("mode", "field"), [(1, "great"), (3, "perfect")])
+def test_failed_score_uses_playable_object_count_for_both_estimates(monkeypatch, mode, field):
+    from nonebot_plugin_osubot import pp
+    from nonebot_plugin_osubot.draw.score_details import score_analysis
+
+    score = _score(mode, False, ok=1, miss=1, **{field: 10})
+    score.score_version = "stable"
+    score.maximum_statistics = {field: 12}
+    original = SimpleNamespace(mode="osu", count_circles=35, count_sliders=5, count_spinners=0)
+    converted = SimpleNamespace(n_circles=80, n_objects=120)
+    count = 80 if mode == 1 else 120
+
+    def batch(requests):
+        ss, fc = requests
+        assert ss["statistics"][field] == count
+        assert fc["statistics"][field] == count - 1
+        return [SimpleNamespace(pp=200), SimpleNamespace(pp=195)]
+
+    from pathlib import Path
+
+    monkeypatch.setattr(pp, "get_osu_calculator", lambda: SimpleNamespace(calculate_many=batch))
+    data = score_analysis(Path("missing.osu"), score, original, "osu", SimpleNamespace(map_attributes=converted))
+    assert (data["fc_pp"], data["ss_pp"]) == (195, 200)
+    assert score.maximum_statistics == {field: 12}
+
+
+@pytest.mark.parametrize(("mode", "count"), [(1, 741), (2, 630), (3, 1059)])
+async def test_converted_score_card_uses_playable_objects(monkeypatch, tmp_path, mode, count):
+    from unittest.mock import AsyncMock
+    from nonebot_plugin_osubot.draw import score
+
+    row = _score(mode, great=20)
+    player = SimpleNamespace(id=1, username="player", statistics=None, team=None, support_level=0, country_code="CN")
+    original = SimpleNamespace(
+        id=2,
+        beatmapset_id=1,
+        version="test",
+        mode="osu",
+        mode_int=0,
+        beatmapset=SimpleNamespace(artist="test", title="Title", user_id=2, creator="mapper"),
+        status="ranked",
+        owners=[],
+        count_circles=379,
+        count_sliders=193,
+        count_spinners=1,
+        accuracy=9.3,
+        cs=3.3,
+        ar=9.8,
+        drain=6,
+        total_length=120,
+        bpm=270,
+    )
+    playable = SimpleNamespace(
+        n_objects=count,
+        n_circles=500,
+        n_sliders=40,
+        n_holds=293,
+        cs=4,
+        radius=None,
+        preempt_ms=None,
+        great_window_ms=None,
+    )
+    result = SimpleNamespace(stars=5, max_combo=711, map_attributes=playable)
+    monkeypatch.setattr(score, "user_cache_path", tmp_path)
+    monkeypatch.setattr(score, "_score_map_assets", AsyncMock(return_value=((result, None, {}), None)))
+    for asset in ("_player_avatar_data_uri", "_team_icon_data", "_owner_avatar_data"):
+        monkeypatch.setattr(score, asset, AsyncMock(return_value=None))
+    render = AsyncMock(return_value=b"img")
+    monkeypatch.setattr(score, "render_score_svg", render)
+    await score.render_score_template(row, player, original, "", "osu")
+    card = render.await_args.args[0]
+    assert card["objects"] == f"{count:,}"
+    assert card["combo"].endswith("/ 711x")

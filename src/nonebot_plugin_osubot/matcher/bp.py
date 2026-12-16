@@ -11,9 +11,9 @@ from ..exceptions import NetworkError
 from ..draw import draw_bp, draw_score
 from .map_context import remember_map
 
-bp = osu_command("bp", aliases={"b"})
-pfm = osu_command("pfm", aliases={"bs", "bplist", "bl"})
-tbp = osu_command("tbp", aliases={"t", "nb", "todaybp"})
+bp = osu_command("bp", aliases={"b", "best", "bestperformance"})
+pfm = osu_command("pfm", aliases={"bs", "bplist", "bl", "bests", "bps"})
+tbp = osu_command("tbp", aliases={"t", "nb", "todaybp", "todaybest", "tdp"})
 first = osu_command("first", aliases={"firsts", "fs", "榜一", "第一名"})
 
 
@@ -21,11 +21,7 @@ first = osu_command("first", aliases={"firsts", "fs", "榜一", "第一名"})
 async def _bp(event: Event, state: T_State):
     if "error" in state:
         await UniMessage.text(state["error"]).finish(reply_to=True)
-    if (
-        not state["range"]
-        and not state["target"]
-        and (state["query"] or (state["command_name"] == "b" and state["mods"]))
-    ):
+    if not state["range"] and not state["target"] and (state["query"] or state["mods"]):
         state["range"] = "1-200"
     if state["range"]:
         await _pfm(event, state)
@@ -82,7 +78,7 @@ async def _pfm(event: Event, state: T_State):
             state["day"],
             state["query"],
             state["source"],
-            single_if_unique=state["command_name"] in {"b", "bp"} and bool(state["query"] or state["mods"]),
+            single_if_unique=state["command_name"] in {"b", "bp", "bs", "bestperformance"},
         )
         if isinstance(data, tuple):
             data, score = data
@@ -99,15 +95,12 @@ async def _pfm(event: Event, state: T_State):
 async def _tbp(state: T_State):
     if "error" in state:
         await UniMessage.text(state["error"]).finish(reply_to=True)
-    days = int(state["target"] or 1)
-    if not 1 <= days <= 999:
+    first_day = 1
+    days = int(state["target"] or 1) or 999
+    if state["range"]:
+        first_day, days = map(int, state["range"].split("-"))
+    if not 1 <= first_day <= days <= 999:
         await UniMessage.text("新增 BP 的天数应为 1–999，例如 /t 7").finish(reply_to=True)
-    if not state["range"]:
-        state["range"] = "1-200"
-    ls = state["range"].split("-")
-    low, high = int(ls[0]), int(ls[1])
-    if not 0 < low <= high <= 200:
-        await UniMessage.text("仅支持查询bp1-200").finish(reply_to=True)
     try:
         data = await draw_bp(
             "tbp",
@@ -115,11 +108,12 @@ async def _tbp(state: T_State):
             state["is_lazer"],
             NGM[state["mode"]],
             state["mods"],
-            low,
-            high,
+            1,
+            200,
             days,
             state["query"],
             state["source"],
+            exclude_days=first_day - 1,
         )
     except NetworkError as e:
         mods = f" mod:{state['mods']}" if state["mods"] else ""

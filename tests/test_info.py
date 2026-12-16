@@ -112,7 +112,7 @@ async def test_info_network_error(app: App):
                 ctx.receive_event(bot, event)
                 ctx.should_call_send(
                     event,
-                    _text_msg(event, "在查找用户：test_player osu模式 0日内 成绩时连接超时"),
+                    _text_msg(event, "在查找用户：test_player osu模式 1日内 成绩时连接超时"),
                     result={"message_id": 1},
                 )
                 ctx.should_finished()

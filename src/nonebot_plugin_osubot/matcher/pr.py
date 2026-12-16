@@ -15,9 +15,9 @@ from ..draw.score import cal_score_info, draw_selected_score
 from .map_context import remember_map
 
 recent = osu_command("recent", aliases={"r", "re", "RE", "Re", "rE"})
-pr = osu_command("pr", aliases={"p", "PR", "Pr", "pR"})
-recent_list = osu_command("rl", aliases={"rs", "relist", "recentlist"})
-pass_list = osu_command("pl", aliases={"ps", "prlist", "passlist"})
+pr = osu_command("pr", aliases={"p", "pass", "PR", "Pr", "pR"})
+recent_list = osu_command("rl", aliases={"rs", "recents", "relist", "recentlist"})
+pass_list = osu_command("pl", aliases={"ps", "passes", "prlist", "passlist"})
 
 
 async def _draw_recent_list(state: T_State, include_fails: bool, project: str, event: Event | None = None):
@@ -50,7 +50,7 @@ async def _draw_recent_list(state: T_State, include_fails: bool, project: str, e
             scores = scores[low - 1 : high]
         if not scores:
             raise NetworkError("未查询到游玩记录")
-        if event is not None and filtered and len(scores) == 1:
+        if event is not None and len(scores) == 1:
             image, score = await draw_selected_score(scores[0], state["user"], state["is_lazer"], mode, state["source"])
             remember_map(event, score.beatmap.id, score.beatmap.set_id)
             return image
@@ -63,18 +63,22 @@ async def _draw_recent_list(state: T_State, include_fails: bool, project: str, e
 
 
 @recent_list.handle(parameterless=[split_msg()])
-async def _recent_list(state: T_State):
+async def _recent_list(event: Event, state: T_State):
     if "error" in state:
         await UniMessage.text(state["error"]).finish(reply_to=True)
-    pic = await _draw_recent_list(state, include_fails=True, project="relist")
+    pic = await _draw_recent_list(
+        state, include_fails=True, project="relist", event=event if state["command_name"] == "rs" else None
+    )
     await UniMessage.image(raw=pic).finish(reply_to=True)
 
 
 @pass_list.handle(parameterless=[split_msg()])
-async def _pass_list(state: T_State):
+async def _pass_list(event: Event, state: T_State):
     if "error" in state:
         await UniMessage.text(state["error"]).finish(reply_to=True)
-    pic = await _draw_recent_list(state, include_fails=False, project="prlist")
+    pic = await _draw_recent_list(
+        state, include_fails=False, project="prlist", event=event if state["command_name"] == "ps" else None
+    )
     await UniMessage.image(raw=pic).finish(reply_to=True)
 
 

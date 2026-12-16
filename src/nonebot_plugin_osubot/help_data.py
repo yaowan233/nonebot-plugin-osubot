@@ -32,7 +32,9 @@ HELP_TOPICS = {
         "/b #5 查第 5 条 BP，/r 3 查最近第 3 次游玩，/p #3 查最近第 3 次通过。\n"
         "/bs、/rs、/ps 不带参数时列出 20 条。/bs 5 取前 5 条，/rs #3-5 取第 3 至 5 条，"
         "/rs 5 +HD 取最近 5 条 HD 成绩。\n"
-        "其他简写：/t 7 查过去 7 天新增的 BP，/ba 分析 BP，/bf 查看理论 FC。\n"
+        "可用 uid=2 或 qq=12345678 指定玩家。/bs、/rs、/ps、/ss 只查到一条时会发单图。\n"
+        "/t 7 查近 7 天新增的 BP，/t 2-7 排除最近 24 小时，/t 0 查近 999 天。\n"
+        "/ba 分析 BP，/bf 查看理论 FC，/bf #2 查看第 2 页。\n"
         "/bp [序号]：单条最佳成绩，例如 /bp 5\n"
         "/bl [起始-结束]：BP 列表，默认 1-30，例如 /bl 31-60\n"
         "/first [序号或范围]：玩家的第一名成绩，默认 1-30，例如 /first 1-20\n"
@@ -45,7 +47,9 @@ HELP_TOPICS = {
         "可附加玩家、模式和 Mods，例如 /bp peppy 5:o +HDHR。\n"
         "BP、最近游玩、最近通过、谱面成绩和榜一都可以先筛选再取序号或范围。\n"
         "/bs rank=A rank=S pp>=300 查 A 或 S 且至少 300 PP。/rs 98a+ #2-5 取命中的第 2 到 5 条。\n"
-        "/s acc>=98 查该谱面符合条件的最高 PP。/ss acc>=98 列出符合条件的成绩。\n"
+        "/s 取最高 PP，/ss 按时间倒序，默认 20 条，有条件时默认 100 条。/s #2 取第 2 条。\n"
+        "/s scoreid=123456789 可直接查成绩，也可贴新版 /scores/编号 链接。/s b123 查谱面 123。\n"
+        "可连写 /bs acc>=98,pp>200、/r rank=A#2、/p acc>95+HD、/r acc>95+4K、/r 98a+#2。\n"
         "文本用 = 查包含、== 查相同、!= 排除、~ 正则、~= 模糊搜索，含空格时加引号。\n"
         '例如 /bs title="Freedom Dive"、/ps length>3:30、/bs tag=anime、/rs rank>=A。\n'
         "r 星数、k 评级、m Mods、a 曲师、c 谱师、b 谱面 ID、s 谱面集 ID、d 难度名、v 客户端。\n"
@@ -58,7 +62,9 @@ HELP_TOPICS = {
         "谱面工具\n"
         "/m [mapid] [+Mods]：单张难度信息\n"
         "/m [mapid] acc=98 miss=1 combo=800 rate=1.2：计算指定情景 PP（参数可省略）\n"
-        "/bm [setid]：谱面集信息\n"
+        "/m 123 98 500 2 按 98% 准确率、500 连击和 2 次失误估算 PP。\n"
+        "/bm [setid]：谱面集信息。/m s123 看最高星难度，/audio s123 试听谱面集。\n"
+        "/bg 123 456 可一次获取多张背景。\n"
         "/sc [mapid]：查询玩家在谱面上的成绩\n"
         "/bg（/gb）[mapid]：获取背景；/au（/a）[mapid]：试听谱面音频\n"
         "/预览 [mapid]:[模式]：生成普通预览图\n"
@@ -73,7 +79,9 @@ HELP_TOPICS = {
     "profile": (
         "账号资料与设置\n"
         "/info [玩家]:[模式]：玩家资料，例如 /i peppy\n"
-        "/mu：已绑定玩家主页；/update：刷新个人信息缓存\n"
+        "/i peppy 7 对比 7 天前的资料，官网默认对比前一天。\n"
+        "/mu 查看已绑定玩家主页，/mu peppy, uid=3 查看多个主页。/update 刷新资料缓存。\n"
+        "/f 默认列出 20 位好友，/f 1-100 最多列出 100 位。\n"
         "/rank：群内 PP 排名；/推荐、/j、/rec：个性化谱面推荐"
     ),
     "replay": (
@@ -94,7 +102,9 @@ HELP_TOPICS = {
     ),
     "game": (
         "多人和其他功能\n"
-        "/mp [比赛ID] 查对局历史，/rt 或 /mra [比赛ID] 查评分。省略 ID 时使用群里最近查过的比赛。\n"
+        "/mp 查上次的普通比赛历史，/rt 或 /mra 查群内最近一次比赛或房间的评分。\n"
+        "/mra m123 查比赛，/mra r123 查房间。skip=1 跳过首局，ignore=1 忽略末局。\n"
+        "remove=3,5 剔除第 3、5 局，e1.5 给 EZ 分数乘 1.5，:r 先去重，:f 只排除未通过成绩，保留同局其他人的分数。\n"
         "/md <成就名>：查询 medal 获得方式\n"
         "/ma [模式]：查看已获得成就；/ar [模式]：推荐未获得成就\n"
         "/音频猜歌、/图片猜歌、/谱面猜歌：开始猜歌游戏\n"
@@ -133,6 +143,17 @@ TOPIC_ALIASES = {
     "mra": "game",
     "b": "score",
     "bs": "score",
+    "bests": "score",
+    "bps": "score",
+    "pass": "score",
+    "passes": "score",
+    "recents": "score",
+    "scores": "score",
+    "audio": "map",
+    "song": "map",
+    "friend": "profile",
+    "friends": "profile",
+    "f": "profile",
     "t": "score",
     "ba": "score",
     "bf": "score",

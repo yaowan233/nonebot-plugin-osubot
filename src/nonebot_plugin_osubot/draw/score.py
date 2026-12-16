@@ -140,6 +140,24 @@ async def filter_map_scores(scores, map_json, mods, conditions, is_lazer, source
     return sorted(scores, key=lambda score: score.ended_at, reverse=True)
 
 
+async def draw_score_by_id(score_id: int):
+    from ..api import api, api_info
+    from ..schema.score import NewScore
+
+    raw = await api_info("score", f"{api}/scores/{score_id}")
+    try:
+        record = NewScore.model_validate(raw)
+    except ValueError as error:
+        raise NetworkError("成绩数据不完整") from error
+    metadata, user = await gather_or_cancel(
+        osu_api("map", map_id=record.beatmap_id),
+        get_user_info_data(record.user_id, NGM[str(record.ruleset_id)], "osu", use_score_cache=True),
+    )
+    score = cal_score_info(True, map_score_to_unified(record, metadata), "osu")
+    image = await draw_score_pic(score, user, metadata, record.rank_global or "", "osu")
+    return image, record.beatmap_id, metadata["beatmapset_id"]
+
+
 async def get_score_data(
     uid: int,
     is_lazer: bool,
@@ -151,11 +169,12 @@ async def get_score_data(
     return_score: bool = False,
     search_condition: list | None = None,
     index: int | None = None,
+    prefer_pp: bool = False,
 ) -> BytesIO | tuple[BytesIO, UnifiedScore]:
     map_json = await osu_api("map", map_id=mapid)
     native_mode = int(map_json["mode_int"])
     mode = NGM[normalize_map_mode(FGM[mode], native_mode, source)]
-    best_only = not mods and not search_condition and index is None
+    best_only = not prefer_pp and not mods and not search_condition and index is None
     lookup, info = await gather_or_cancel(
         get_map_scores(uid, mode, map_json, source, legacy_only=not is_lazer, best_only=best_only),
         get_user_info_data(uid, mode, source, use_score_cache=True),
@@ -186,10 +205,6 @@ async def get_score_data(
 
 
 async def draw_score_pic(score_info: UnifiedScore, info: UnifiedUser, map_json, grank, source) -> BytesIO:
-    if score_info.mods:
-        has_nc = any(m.acronym == "NC" for m in score_info.mods)
-        if has_nc:
-            score_info.mods = [m for m in score_info.mods if m.acronym != "DT"]
     original = Beatmap(**map_json)
     mapinfo = with_mods(copy(original), score_info, score_info.mods)
     # mania 转谱的键位数沿用原绘图逻辑计算。
@@ -407,10 +422,24 @@ async def render_score_template(
 
     mod_data = [{"name": mod.acronym, "speed_change": get_speed_change_label(mod)} for mod in score_info.mods]
 
-    total_objects = mapinfo.count_circles + mapinfo.count_sliders + mapinfo.count_spinners
+    attributes = getattr(pp_info, "map_attributes", None)
+    if attributes:
+        total_objects = attributes.n_objects
+        circles = attributes.n_circles
+        sliders = attributes.n_holds if mode == 3 else attributes.n_sliders
+    elif getattr(original, "mode_int", mode) == mode:
+        circles, sliders = mapinfo.count_circles, mapinfo.count_sliders
+        total_objects = circles + sliders + mapinfo.count_spinners
+    else:
+        # The source map's object counts are not a fallback for a different ruleset.
+        circles = sliders = total_objects = None
     maximum = score_info.maximum_statistics or {}
     max_combo = pp_info.max_combo
-    if mode == 3 and maximum.get("perfect"):
+    if (
+        mode == 3
+        and maximum.get("perfect")
+        and (score_info.passed or (total_objects and maximum["perfect"] >= total_objects))
+    ):
         max_combo = maximum["perfect"] + (maximum.get("legacy_combo_increase") or 0)
     combo = f"{score_info.max_combo:,} / {max_combo:,}x" if max_combo else f"{score_info.max_combo:,}x"
     judgement_total = sum(int(value or 0) for _, value in judgements)
@@ -428,7 +457,6 @@ async def render_score_template(
         if info.statistics and info.statistics.level
         else "—"
     )
-    attributes = getattr(pp_info, "map_attributes", None)
     rate = clock_rate(score_info.mods)
     bpm = mapinfo.bpm or (attributes.bpm * rate if attributes else None)
     active_length = getattr(original, "hit_length", None)
@@ -445,8 +473,8 @@ async def render_score_template(
         "plays": getattr(mapinfo, "playcount", None),
         "favourites": getattr(mapinfo.beatmapset, "favourite_count", None),
         "title_unicode": getattr(mapinfo.beatmapset, "title_unicode", None),
-        "circles": mapinfo.count_circles,
-        "sliders": mapinfo.count_sliders,
+        "circles": circles,
+        "sliders": sliders,
         "player_pp": info.statistics.pp if info.statistics else None,
         "player_acc": info.statistics.hit_accuracy if info.statistics else None,
         "extra_judgements": extra_judgements(score_info),
@@ -469,7 +497,7 @@ async def render_score_template(
         "cover": cover,
         "bpm": f"{bpm:g}" if bpm is not None else "--",
         "length": calc_songlen(mapinfo.total_length),
-        "objects": f"{total_objects:,}",
+        "objects": f"{total_objects:,}" if total_objects is not None else None,
         "map_id": mapinfo.id,
         "set_id": mapinfo.beatmapset_id,
         "avatar": player_avatar,

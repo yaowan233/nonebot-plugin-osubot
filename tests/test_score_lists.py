@@ -68,6 +68,10 @@ async def test_score_list_requests_selected_window(
             ) as get_scores,
             patch(f"{PR_MODULE}.cal_score_info"),
             patch(f"{PR_MODULE}.draw_score", new=AsyncMock(return_value=(b"LIST", 1, 1))),
+            patch(
+                f"{PR_MODULE}.draw_selected_score",
+                new=AsyncMock(return_value=(b"LIST", SimpleNamespace(beatmap=SimpleNamespace(id=123, set_id=45)))),
+            ) as draw_single,
             patch(f"{PR_MODULE}.draw_pfm", new=AsyncMock(return_value=b"LIST")) as draw_list,
         ):
             async with app.test_matcher(matcher) as ctx:
@@ -88,6 +92,10 @@ async def test_score_list_requests_selected_window(
 
     resolve.assert_not_awaited()
     assert get_scores.call_args.args[5:] == (include_fails, offset, limit)
+    if len(selected) == 1 and command.startswith(("/rs", "/ps")):
+        assert draw_single.await_args.args[0].id == selected[0]
+        draw_list.assert_not_awaited()
+        return
     assert draw_list.call_args.args[0] == project
     assert draw_list.call_args.kwargs["low_bound"] == first_index
     assert [score.id for score in draw_list.call_args.args[3]] == selected
@@ -105,6 +113,10 @@ async def test_pass_list_reports_no_recent_passes_instead_of_rendering_empty_lis
     with patch_session(UTILS_MODULE, session):
         with (
             patch(f"{PR_MODULE}.get_user_scores", new=AsyncMock(return_value=[])),
+            patch(
+                f"{PR_MODULE}.draw_selected_score",
+                new=AsyncMock(return_value=(b"LIST", SimpleNamespace(beatmap=SimpleNamespace(id=123, set_id=45)))),
+            ) as draw_single,
             patch(f"{PR_MODULE}.draw_pfm", new=AsyncMock()) as draw_list,
         ):
             async with app.test_matcher(pr_module.pass_list) as ctx:
@@ -123,4 +135,5 @@ async def test_pass_list_reports_no_recent_passes_instead_of_rendering_empty_lis
                 )
                 ctx.should_finished()
 
+    draw_single.assert_not_awaited()
     draw_list.assert_not_awaited()

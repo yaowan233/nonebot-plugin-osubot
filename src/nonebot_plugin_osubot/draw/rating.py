@@ -11,6 +11,7 @@ from nonebot.log import logger
 from PIL import Image, ImageDraw
 
 from ..api import api_info
+from ..rating_query import RatingData, RatingGame, RatingUser, fetch_rating_data, select_games
 from ..schema.user import UserCompact
 from ..schema.match import Game, Match
 from .utils import crop_bg, draw_fillet, open_user_icon, draw_rounded_rectangle
@@ -257,20 +258,28 @@ async def draw_rating(
     algorithm: str = "osuplus",
     *,
     return_data: bool = False,
+    skip: int = 0,
+    ignore: int = 0,
+    remove: tuple[int, ...] = (),
+    easy: float = 1.0,
+    deduplicate: bool = False,
+    exclude_failed: bool = False,
 ) -> bytes | tuple[bytes, dict]:
     """Render multiplayer rating with a layout matched to the room type."""
-    match_info = Match(**(await api_info("matches", f"https://osu.ppy.sh/api/v2/matches/{match_id}")))
-    games = [
-        event.game
-        for event in match_info.events
-        if event.detail.type == "other" and event.game is not None and event.game.scores
-    ]
+    match_info = await fetch_rating_data(match_id, api_info)
+    games = select_games(
+        match_info.games,
+        skip=skip,
+        ignore=ignore,
+        remove=remove,
+        easy=easy,
+        deduplicate=deduplicate,
+        exclude_failed=exclude_failed,
+    )
     if not games:
         raise ValueError("该多人房没有可用于评分的对局")
 
     team_type = mode([game.team_type for game in games])
-    appeared_user_ids = {score.user_id for game in games for score in game.scores if score.score > 0}
-    users = [user for user in match_info.users if user.id in appeared_user_ids]
 
     team_size = None
     red_wins = 0
@@ -284,7 +293,9 @@ async def draw_rating(
                 team_sizes.append(red_size)
         if team_sizes:
             team_size = mode(team_sizes)
-            games = [game for game in games if sum(score.score > 0 for score in game.scores) == team_size * 2]
+            # With :f, a shrunken team is expected. Keep the other players' valid scores.
+            if not exclude_failed:
+                games = [game for game in games if sum(score.score > 0 for score in game.scores) == team_size * 2]
         for game in games:
             red_score = sum(score.score for score in game.scores if score.match["team"] == "red")
             blue_score = sum(score.score for score in game.scores if score.match["team"] == "blue")
@@ -293,7 +304,10 @@ async def draw_rating(
             elif blue_score > red_score:
                 blue_wins += 1
 
+    appeared_user_ids = {score.user_id for game in games for score in game.scores if score.score > 0}
+    users = [user for user in match_info.users if user.id in appeared_user_ids]
     players = []
+    match_info.games = games
     calculator = PlayerRatingCalculation(match_info)
     for user in users:
         stats = PlayerMatchStats(user, games)
@@ -474,6 +488,8 @@ def get_win_side(game: Game) -> str:
         elif entry.match["team"] == "blue":
             total_score_blue += entry.score
 
+    if total_score_red == total_score_blue:
+        return "draw"
     if total_score_red > total_score_blue:
         win_side = "red"
     else:
@@ -483,8 +499,13 @@ def get_win_side(game: Game) -> str:
 
 
 class PlayerRatingCalculation:
-    def __init__(self, match_info: Match):
+    def __init__(self, match_info: Match | RatingData):
         self._match_info = match_info
+        self.games = (
+            match_info.games
+            if isinstance(match_info, RatingData)
+            else [e.game for e in match_info.events if e.detail.type == "other" and e.game is not None]
+        )
 
     def get_rating(self, user_id: int, algorithm: str = "osuplus"):
         if algorithm == "osuplus":
@@ -498,10 +519,7 @@ class PlayerRatingCalculation:
 
     def _osuplus_rating(self, user_id: int) -> float:
         # 获取比赛中的所有记录
-        game_history = []
-        for sequence in self._match_info.events:
-            if sequence.detail.type == "other" and sequence.game is not None:
-                game_history.append(sequence.game)
+        game_history = self.games
 
         # 统计比赛中的数据
         number_of_games = 0
@@ -535,10 +553,7 @@ class PlayerRatingCalculation:
 
     def _bathbot_rating(self, user_id: int) -> float:
         # 获取比赛中的所有记录
-        game_history = []
-        for sequence in self._match_info.events:
-            if sequence.detail.type == "other" and sequence.game is not None:
-                game_history.append(sequence.game)
+        game_history = self.games
 
         number_of_games = 0
         number_of_games_by_user = 0
@@ -605,10 +620,7 @@ class PlayerRatingCalculation:
 
     def _flashlight_rating(self, user_id: int) -> float:
         # 获取比赛中的所有记录
-        game_history = []
-        for sequence in self._match_info.events:
-            if sequence.detail.type == "other" and sequence.game is not None:
-                game_history.append(sequence.game)
+        game_history = self.games
 
         # 统计比赛中的数据
         number_of_games_by_user = 0
@@ -648,96 +660,26 @@ class PlayerRatingCalculation:
 
 
 class PlayerMatchStats:
-    def __init__(self, user: UserCompact, game_history: list[Game]):
+    def __init__(self, user: UserCompact | RatingUser, game_history: list[Game] | list[RatingGame]):
         self.user = user
         self.game_history = game_history
-        self.player_team = self._get_player_team()
-        self.win_and_lose = self._get_win_and_lose()
-        self.win_rate = self._get_win_rate()
-        self.total_score = self._get_total_score()
-        self.average_score = self._get_average_score()
-
-    def _get_player_team(self) -> str:
-        """
-        获取用户所在队伍
-        :return: 队伍
-        """
-        for game in self.game_history:
+        self.player_team = None
+        wins = losses = played = total = 0
+        for game in game_history:
             for entry in game.scores:
-                if entry.user_id == self.user.id:
-                    return entry.match["team"]
-
-    def _get_win_and_lose(self) -> tuple:
-        """
-        获取用户胜利和失败次数
-        :return: (胜利次数, 失败次数)
-        """
-        number_of_wins_by_user = 0
-        number_of_games_by_user = 0
-
-        for i, game in enumerate(self.game_history):
-            if len(game.scores) == 0:
-                continue
-            for entry in game.scores:
-                if entry.user_id == self.user.id:
-                    number_of_games_by_user += 1
-                    player_team = entry.match["team"]
-                    win_side = get_win_side(game)
-                    if player_team == win_side:
-                        number_of_wins_by_user += 1
-
-        number_of_loses_by_user = number_of_games_by_user - number_of_wins_by_user
-        return number_of_wins_by_user, number_of_loses_by_user, number_of_games_by_user
-
-    def _get_win_rate(self) -> float:
-        """
-        获取用户胜率
-        :return: 胜率
-        """
-        number_of_wins_by_user = 0
-        number_of_games_by_user = 0
-
-        for i, game in enumerate(self.game_history):
-            if len(game.scores) == 0:
-                continue
-            for entry in game.scores:
-                if entry.user_id == self.user.id:
-                    number_of_games_by_user += 1
-                    player_team = entry.match["team"]
-                    win_side = get_win_side(game)
-                    if player_team == win_side:
-                        number_of_wins_by_user += 1
-
-        if number_of_games_by_user == 0:
-            return 0
-        win_rate = number_of_wins_by_user / number_of_games_by_user
-        return win_rate
-
-    def _get_total_score(self) -> int:
-        """
-        获取用户总分数
-        :return: 总分数
-        """
-        total_score = 0
-        for game in self.game_history:
-            for entry in game.scores:
-                if entry.user_id == self.user.id:
-                    total_score += entry.score
-        return total_score
-
-    def _get_average_score(self) -> float:
-        """
-        获取用户平均分数
-        :return: 平均分数
-        """
-        total_score = 0
-        number_of_games = 0
-        for game in self.game_history:
-            for entry in game.scores:
-                if entry.user_id == self.user.id:
-                    total_score += entry.score
-                    number_of_games += 1
-        if number_of_games == 0:
-            return 0
-        average_score = total_score / number_of_games
-        return average_score
+                if entry.user_id != user.id:
+                    continue
+                team = entry.match["team"]
+                if self.player_team is None:
+                    self.player_team = team
+                played += 1
+                total += entry.score
+                winner = get_win_side(game)
+                if winner == team:
+                    wins += 1
+                elif winner != "draw":
+                    losses += 1
+        self.win_and_lose = wins, losses, played
+        self.win_rate = wins / played if played else 0
+        self.total_score = total
+        self.average_score = total / played if played else 0

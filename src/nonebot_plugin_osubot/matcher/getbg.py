@@ -1,3 +1,6 @@
+import re
+from io import BytesIO
+
 from nonebot.internal.adapter import Event
 from nonebot_plugin_alconna import UniMessage
 
@@ -12,18 +15,22 @@ getbg = osu_command("getbg", aliases={"gb", "bg"})
 
 @getbg.handle()
 async def _get_bg(event: Event, bg: CommandArgs):
-    raw_map_id = bg.extract_plain_text().strip()
-    explicit_map_id = extract_beatmap_id(raw_map_id) or raw_map_id
-    bg = explicit_map_id or get_last_map_id(event)
-    if not bg:
+    raw = bg.extract_plain_text().strip()
+    targets = re.split(r"[\s,，、]+", raw) if raw else [get_last_map_id(event)]
+    if not targets[0]:
         await UniMessage.text("请输入需要提取BG的地图ID，或先查询一张谱面").finish(reply_to=True)
-    try:
-        img = await get_bg(bg)
-    except NetworkError as e:
-        await UniMessage.text(f"获取图片时 {str(e)}").finish(reply_to=True)
-    remember_map(event, bg)
-    from io import BytesIO
-
-    byt = BytesIO()
-    img.convert("RGB").save(byt, "jpeg")
-    await UniMessage.image(raw=byt).finish(reply_to=True)
+    ids = list(dict.fromkeys(extract_beatmap_id(item) or item for item in targets))
+    if not all(value.isdecimal() and int(value) > 0 for value in ids):
+        await UniMessage.text("请提供有效的谱面编号或链接，用空格分隔").finish(reply_to=True)
+    message = UniMessage()
+    for bid in ids:
+        try:
+            image = await get_bg(bid)
+        except NetworkError as error:
+            message += UniMessage.text(f"获取图片时 {error}" if len(ids) == 1 else f"谱面 {bid}：{error}\n")
+            continue
+        buf = BytesIO()
+        image.convert("RGB").save(buf, "jpeg")
+        message += UniMessage.image(raw=buf)
+        remember_map(event, bid)
+    await message.finish(reply_to=True)

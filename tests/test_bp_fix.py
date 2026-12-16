@@ -211,3 +211,20 @@ async def test_bp_fix_matcher_sends_image(app: App):
                 ctx.should_finished()
 
     draw.assert_awaited_once_with(114514, True, "osu", "osu")
+
+
+def test_fix_page_uses_global_ranks_and_totals():
+    from nonebot_plugin_osubot.draw.bp_fix import FixedCandidate, build_bp_fix_payload
+    from nonebot_plugin_osubot.exceptions import NetworkError
+
+    info = SimpleNamespace(id=1, username="player", country_code="CN", statistics=SimpleNamespace(pp=1000.0))
+    scores = [_score(100) for _ in range(13)]
+    fixed = [FixedCandidate(index=i, fixed_pp=150 - i, max_combo=1000) for i in range(13)]
+    first = build_bp_fix_payload(info, scores, fixed, None)
+    second = build_bp_fix_payload(info, scores, fixed, None, page=2)
+    assert first["fixed_pp"] == second["fixed_pp"]
+    assert first["pages"] == second["pages"] == 2
+    assert len(first["entries"]) == 12
+    assert [entry["new_rank"] for entry in second["entries"]] == [13]
+    with pytest.raises(NetworkError, match="2 页"):
+        build_bp_fix_payload(info, scores, fixed, None, page=3)

@@ -63,7 +63,7 @@ def _fact(x: float, label: str, value: str, *, color: str = "#101824") -> str:
 def _summary(payload: dict) -> str:
     return f"""
 <rect x="420" y="0" width="980" height="185" fill="#f5f1e9"/><rect x="420" y="0" width="980" height="4" fill="{CYAN}"/>
-{text(485, 58, f"{MODE_NAMES[int(payload['mode'])]} / BP FIX", 11, fill="#101824", weight=700)}{text(1352, 58, f"共展示 {len(payload['entries'])} 项 · 候选 {payload['candidate_count']} 项", 11, fill="#101824", anchor="end")}
+{text(485, 58, f"{MODE_NAMES[int(payload['mode'])]} / BP FIX", 11, fill="#101824", weight=700)}{text(1352, 58, f"{payload.get('page', 1)}/{payload.get('pages', 1)} 页 · 共展示 {len(payload['entries'])} 项 · 候选 {payload['candidate_count']} 项", 11, fill="#101824", anchor="end")}
 <line x1="485" y1="74" x2="1352" y2="74" stroke="#c9ced1"/>
 {fitted_text(485, 126, "理论 FULL COMBO", 34, 420, fill="#101824", weight=700)}
 {_fact(940, "当前总 PP", number(payload["current_pp"], 2))}{_fact(1080, "理论总 PP", number(payload["fixed_pp"], 2), color=PINK)}{_fact(1230, "加权提升", "+" + number(payload["gain"], 2), color="#218f61")}

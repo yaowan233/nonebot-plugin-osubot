@@ -445,7 +445,11 @@ async def test_map_search_filters_before_best_or_range(app: App, tmp_path, comma
     resolve.assert_not_awaited()
     assert not fetch.call_args.kwargs.get("best_only")
     assert fetch.call_args.args[2]["id"] == 123
-    shown = [row["pp"] for row in listing.call_args.args[0]["plays"]] if many else [pic.call_args.args[0].pp]
+    shown = (
+        [row["pp"] for row in listing.call_args.args[0]["plays"]]
+        if many and len(expected) > 1
+        else [pic.call_args.args[0].pp]
+    )
     assert shown == expected
 
 

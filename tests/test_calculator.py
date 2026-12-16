@@ -95,3 +95,15 @@ def test_standard_map_extracts_reading_only_for_requested_point(tmp_path):
     other = calculator.calculate(str(path), 0, ["HD", "FL"], 98)
     assert other.pp == pytest.approx(report.requested.pp)
     assert other.pp_reading == 0
+
+
+def test_converted_mania_respects_keys_for_difficulty(tmp_path):
+    from nonebot_plugin_osubot.pp import get_osu_calculator
+
+    path = tmp_path / "converted.osu"
+    path.write_text(FIXTURE.read_text(encoding="utf-8").replace("Mode: 3", "Mode: 0"), encoding="utf-8")
+    calc = get_osu_calculator()
+    stars = [calc.stars(path, 3, [keys]) for keys in ("4K", "7K")]
+    assert stars[0] != stars[1]
+    assert [calc.map_attributes(path, 3, [keys]).cs for keys in ("4K", "7K")] == [4, 7]
+    assert [calc.calculate(str(path), 3, [keys], 100).stars for keys in ("4K", "7K")] == pytest.approx(stars)

@@ -14,7 +14,7 @@ from .registration import CommandArgs, osu_command
 from ..api import Achievement, fetch_achievements_catalog, get_user_achievements
 from ..database import UserData
 from ..draw.medal import AchievementRenderRow, draw_achievements
-from ..utils import NGM
+from ..utils import NGM, parse_mode
 
 medal_data_path = Path(__file__).parent.parent / "osufile" / "medals" / "medals.json"
 with open(medal_data_path, encoding="utf-8") as file:
@@ -23,18 +23,6 @@ with open(medal_data_path, encoding="utf-8") as file:
 medal = osu_command("medal", aliases={"md", "成就"})
 myach = osu_command("myach", aliases={"ma", "myachievement", "我的成就"})
 achrec = osu_command("achrec", aliases={"ar", "成就推荐", "推荐成就"})
-
-# 模式名 → osu! API mode 参数
-_MODE_MAP = {
-    "o": "osu",
-    "t": "taiko",
-    "c": "fruits",
-    "m": "mania",
-    "osu": "osu",
-    "taiko": "taiko",
-    "catch": "fruits",
-    "mania": "mania",
-}
 
 
 def _strip_medal_html(text: str) -> str:
@@ -138,7 +126,10 @@ async def _get_bound_achievement_request(
 
     uid = user_data.osu_id
     mode_arg = arg.extract_plain_text().strip().lower()
-    mode = _MODE_MAP.get(mode_arg, "osu") if mode_arg else NGM.get(str(user_data.osu_mode), "osu")
+    mode_key = parse_mode(mode_arg.lstrip(":：").strip() if mode_arg else user_data.osu_mode)
+    if mode_key is None:
+        await matcher.finish("模式应为 std、taiko、catch、mania，或数字 0-3")
+    mode = NGM[mode_key]
     try:
         achievements = await get_user_achievements(uid, mode)
     except Exception as e:

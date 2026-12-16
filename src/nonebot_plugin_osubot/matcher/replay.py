@@ -11,6 +11,7 @@ from nonebot_plugin_alconna import UniMessage
 from .registration import CommandArgs, osu_command
 from .map_context import get_last_map_id
 from ..api import get_server
+from ..utils import parse_score_link
 from ..bindings import find_binding
 from ..draw.replay import render_replay_with_core
 from ..draw.core_preview import CorePreviewError
@@ -77,12 +78,8 @@ def parse_replay_query(text: str, *, default_bid: str | None = None) -> ReplayQu
         query.mode = get_server("osu").parse_mode(values["mode"]).key
     query.user = values.get("user")
     query.bid = values.get("bid")
-    # Legacy /scores/<mode>/<id> IDs differ from the current unified IDs.
-    score_link = re.fullmatch(r"https?://osu\.ppy\.sh/scores/(\d+)/?(?:\?[^\s]*)?", text)
-    if score_link:
-        query.score_id = score_link[1]
-    elif "osu.ppy.sh/scores/" in text:
-        raise ValueError("请使用新版成绩链接 https://osu.ppy.sh/scores/<成绩ID>")
+    if score_id := parse_score_link(text):
+        query.score_id = score_id
     elif text.isdecimal() and query.user is None and query.bid is None:
         query.score_id = text
     elif text:

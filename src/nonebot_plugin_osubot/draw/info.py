@@ -238,8 +238,6 @@ async def draw_info(
     def build_best_play(score, stars) -> DrawBestPlay:
         speed_changes = get_speed_change_labels(score.mods)
         mods = [mod.acronym for mod in score.mods]
-        if "NC" in mods and "DT" in mods:
-            mods.remove("DT")
         cover_url = (
             score.beatmapset.covers.list
             if score.beatmapset and score.beatmapset.covers

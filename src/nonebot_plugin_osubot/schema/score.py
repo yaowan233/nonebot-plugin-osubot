@@ -1,6 +1,7 @@
 import datetime
 from typing import Literal, Optional
 
+from pydantic import field_validator
 from pydantic.fields import Field
 
 from .basemodel import Base
@@ -139,6 +140,26 @@ class UnifiedBeatmap(Base):
     count_spinners: Optional[int] = None
 
 
+def normalize_nightcore(mods: list[Mod]) -> list[Mod]:
+    """NC replaces a legacy DT flag, inheriting DT's speed only when NC has none."""
+    if len(mods) < 2:
+        return mods
+    dt = next((mod for mod in mods if mod.acronym == "DT"), None)
+    if dt is None or not any(mod.acronym == "NC" for mod in mods):
+        return mods
+    rate = (getattr(dt, "settings", None) or {}).get("speed_change")
+    result = []
+    for mod in mods:
+        if mod.acronym == "DT":
+            continue
+        if mod.acronym == "NC" and rate is not None:
+            settings = getattr(mod, "settings", None) or {}
+            if settings.get("speed_change") is None:
+                mod = Mod(acronym="NC", settings={**settings, "speed_change": rate})
+        result.append(mod)
+    return result
+
+
 class UnifiedScore(Base):
     has_replay: Optional[bool] = None
     elapsed_ms: Optional[int] = None
@@ -160,6 +181,11 @@ class UnifiedScore(Base):
     score_version: Optional[Literal["stable", "lazer"]] = None
     score_id: Optional[int] = None
     user_id: Optional[int] = None
+
+    @field_validator("mods")
+    @classmethod
+    def normalize_mods(cls, mods: list[Mod]) -> list[Mod]:
+        return normalize_nightcore(mods)
 
 
 def get_score_version(legacy_score_id: Optional[int]) -> Literal["stable", "lazer"]:

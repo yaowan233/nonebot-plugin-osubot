@@ -10,12 +10,14 @@ from ..beatmap_validation import SuspiciousBeatmapError
 from ..draw import draw_map_info, draw_bmap_info
 from ..performance import PerformanceScenarioError, parse_performance_scenario
 
-osu_map = osu_command("map", aliases={"m"})
+osu_map = osu_command("map", aliases={"m", "beatmap"})
 bmap = osu_command("bmap", aliases={"bm"})
 
 
 @osu_map.handle(parameterless=[split_msg()])
 async def _map(event: Event, state: T_State):
+    if "error" in state:
+        await UniMessage.text(state["error"]).finish(reply_to=True)
     explicit_map_id = state["target"]
     map_id = explicit_map_id or get_last_map_id(event)
     mods = state["mods"]
@@ -40,6 +42,8 @@ async def _map(event: Event, state: T_State):
 
 @bmap.handle(parameterless=[split_msg()])
 async def _bmap(event: Event, state: T_State):
+    if "error" in state:
+        await UniMessage.text(state["error"]).finish(reply_to=True)
     explicit_set_id = state["target"]
     set_id = explicit_set_id
     try:

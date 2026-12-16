@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Literal
 
+from nonebot.typing import T_State
 from nonebot.internal.adapter import Event
 from nonebot.log import logger
 from nonebot_plugin_alconna import UniMessage
@@ -43,7 +44,7 @@ from ..friend_oauth import (
     wait_for_authorization,
 )
 
-friend = osu_command("friend", aliases={"f"})
+friend = osu_command("friend", aliases={"f", "friends"})
 FRIEND_LIST_RENDER_LIMIT = 50
 
 
@@ -63,7 +64,7 @@ async def _recall_oauth_message(receipt: Receipt | None) -> None:
 # /friend：好友列表 / 互关查询
 # ===========================================================================
 @friend.handle()
-async def _friend(event: Event, arg: CommandArgs):
+async def _friend(event: Event, arg: CommandArgs, state: T_State):
     platform_user_id = event.get_user_id()
 
     async with get_session() as session:
@@ -131,11 +132,13 @@ async def _friend(event: Event, arg: CommandArgs):
         await friend.finish("没有找到符合条件的好友，试试调整筛选条件吧")
     total = len(filtered)
 
+    short = state["command_name"] in {"f", "friends"}
+    limit = 100 if short else FRIEND_LIST_RENDER_LIMIT
     start = start or 1
-    end = end or total
+    end = end or (20 if short else total)
     if end < start:
         start, end = end, start  # 反向范围自动纠正
-    end = min(end, total, start + FRIEND_LIST_RENDER_LIMIT - 1)
+    end = min(end, total, start + limit - 1)
 
     selected = filtered[start - 1 : end]
     if not selected:

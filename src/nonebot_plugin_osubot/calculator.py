@@ -38,6 +38,9 @@ class CachedOsuCalculator(OsuCalculator):
         self._reading_at: float | None = None
         self._include_map_attributes = False
         # osu-tools reuses the prepared .NET objects for each file revision and mod configuration.
+        self._mania_playable = lru_cache(maxsize=16)(
+            lambda working, mods: working.GetPlayableBeatmap(self.rulesets[3].RulesetInfo, mods)
+        )
         self._score_attributes = lru_cache(maxsize=16)(self._playable_attributes)
         super().__init__(prepared_cache_size=128, max_workers=1)
 
@@ -63,6 +66,27 @@ class CachedOsuCalculator(OsuCalculator):
                 if not result.is_success:
                     raise ValueError(result.error)
             return results
+
+    def _load_working_beatmap(self, abs_path, ruleset):
+        if ruleset != self.rulesets[3]:
+            return super()._load_working_beatmap(abs_path, ruleset)
+        # Keep the source chart until GetPlayableBeatmap can apply key mods.
+        # Converting before mods creates columns outside the requested layout.
+        stream = self.FileStream(abs_path, self.FileMode.Open, self.FileAccess.Read, self.FileShare.Read)
+        try:
+            reader = self.LineBufferedReader(stream)
+            try:
+                beatmap = self.LegacyBeatmapDecoder().Decode(reader)
+            finally:
+                reader.Dispose()
+        finally:
+            stream.Dispose()
+        return beatmap, self.FlatWorkingBeatmap(beatmap), beatmap.BeatmapInfo.Ruleset.OnlineID
+
+    def _filter_mods_for_converted_mania(self, mods):
+        # osu-tools-py removes key mods here. The native converter needs them
+        # to build the same playable objects as the keys shown on the card.
+        return mods
 
     def _mods_cache_key(self, mods):
         return tuple(
@@ -97,6 +121,8 @@ class CachedOsuCalculator(OsuCalculator):
         return parsed
 
     def _calculate_prepared(self, **kwargs):
+        if kwargs["mode"] == 3:
+            kwargs["beatmap"] = self._mania_playable(kwargs["working_beatmap"], kwargs["csharp_mods"])
         result = super()._calculate_prepared(**kwargs)
         result.pp_difficulty = 0.0
         result.pp_reading = 0.0
@@ -135,7 +161,11 @@ class CachedOsuCalculator(OsuCalculator):
             return self._playable_attributes(mode, beatmap, working, self._parse_mods(list(mods), ruleset))
 
     def _playable_attributes(self, mode, beatmap, working, mods):
-        playable = working.GetPlayableBeatmap(self.rulesets[mode].RulesetInfo, mods)
+        playable = (
+            self._mania_playable(working, mods)
+            if mode == 3
+            else working.GetPlayableBeatmap(self.rulesets[mode].RulesetInfo, mods)
+        )
         # Read the modded ruleset's actual geometry and Great window before
         # clock scaling. Spinners, drum rolls and banana showers have no such window.
         names = []
@@ -159,10 +189,14 @@ class CachedOsuCalculator(OsuCalculator):
         holds = names.count("HoldNote")
         circles = sum(name in {"HitCircle", "Hit", "Fruit", "Note"} for name in names)
         sliders = sum(name in {"Slider", "DrumRoll", "JuiceStream"} for name in names)
-        difficulty = beatmap.Difficulty
+        difficulty = playable.Difficulty if mode == 3 else beatmap.Difficulty
         return MapAttributes(
             mode,
-            float(difficulty.CircleSize),
+            float(
+                playable.GetType().GetProperty("TotalColumns").GetValue(playable)
+                if mode == 3
+                else difficulty.CircleSize
+            ),
             float(difficulty.ApproachRate),
             float(difficulty.OverallDifficulty),
             float(difficulty.DrainRate),
@@ -181,10 +215,7 @@ class CachedOsuCalculator(OsuCalculator):
         validate_beatmap(path, mode)
         with self._calculation_lock:
             ruleset = self.rulesets[mode]
-            _, working, native_mode = self._load_working_beatmap(str(Path(path).resolve()), ruleset)
-            # Match osu-tools' calculate_many path used for the selected difficulty.
-            if mode == 3 and native_mode != 3:
-                mods = self._filter_mods_for_converted_mania(mods)
+            _, working, _ = self._load_working_beatmap(str(Path(path).resolve()), ruleset)
             return float(
                 ruleset.CreateDifficultyCalculator(working).Calculate(self._parse_mods(mods, ruleset)).StarRating
             )

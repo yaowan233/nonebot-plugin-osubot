@@ -101,3 +101,126 @@ async def test_draw_rating_card_delegates_to_native_renderer(monkeypatch):
     monkeypatch.setattr(rating, "render_rating_svg", fake_render, raising=False)
 
     assert await rating.draw_rating_card(prepared) == b"native-rating"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("room", [False, True])
+async def test_rating_all_totals_use_only_retained_rounds(room, monkeypatch):
+    from importlib import import_module
+    from unittest.mock import AsyncMock
+
+    rating = import_module("nonebot_plugin_osubot.draw.rating")
+    users = [{"id": 1, "username": "red"}, {"id": 2, "username": "blue"}]
+    stamp = "2026-01-01T00:00:00Z"
+    raw = {"users": users, "match": {"start_time": stamp, "name": "Test"}, "events": []}
+    if room:
+        raw.update(room={"name": "Test", "starts_at": stamp, "type": "team_versus"}, playlist_items=[])
+    for i in range(1, 6):
+        scores = [
+            {"user_id": 1, "score": i * 10000, "mods": ["EZ"], "match": {"team": "red"}},
+            {"user_id": 2, "score": 50000, "mods": [], "match": {"team": "blue"}},
+        ]
+        if room:
+            raw["events"].append({"id": i, "event_type": "game_completed", "playlist_item_id": i})
+            raw["playlist_items"].append(
+                {
+                    "id": i,
+                    "beatmap_id": i,
+                    "details": {"teams": {"1": "red", "2": "blue"}},
+                    "scores": [
+                        {
+                            "user_id": s["user_id"],
+                            "total_score": s["score"],
+                            "mods": [{"acronym": x} for x in s["mods"]],
+                        }
+                        for s in scores
+                    ],
+                }
+            )
+        else:
+            raw["events"].append(
+                {"detail": {"type": "other"}, "game": {"beatmap_id": i, "team_type": "team-vs", "scores": scores}}
+            )
+    api = AsyncMock(return_value=raw)
+    monkeypatch.setattr(rating, "api_info", api)
+    monkeypatch.setattr(rating, "draw_rating_card", AsyncMock(return_value=b"img"))
+    _, data = await rating.draw_rating(
+        "r123" if room else "123", return_data=True, skip=1, ignore=1, remove=(3,), easy=2.0
+    )
+    assert ("/rooms/123/events" if room else "/matches/123") in api.await_args.args[1]
+    assert data["game_count"] == 2
+    assert data["red_wins"] == data["blue_wins"] == 1
+    assert data["red_players"][0]["total_score"] == 120000
+    assert data["red_players"][0]["played"] == 2
+
+
+@pytest.mark.asyncio
+async def test_classic_match_includes_earlier_events_without_duplicates():
+    from unittest.mock import AsyncMock
+    from nonebot_plugin_osubot.rating_query import fetch_rating_data
+
+    def event(i):
+        return {
+            "id": i,
+            "detail": {"type": "other"},
+            "game": {"beatmap_id": i, "scores": [{"user_id": i, "score": 100}]},
+        }
+
+    page = {"match": {}, "first_event_id": 1, "users": [], "events": [event(2), event(3)]}
+    earlier = {"events": [event(1), event(2)], "users": [{"id": 1, "username": "earlier"}]}
+    fetch = AsyncMock(side_effect=[page, earlier])
+    data = await fetch_rating_data("123", fetch)
+    assert [g.beatmap_id for g in data.games] == [1, 2, 3]
+    assert data.users[0].username == "earlier"
+    assert "before=2" in fetch.await_args.args[1]
+
+
+@pytest.mark.asyncio
+async def test_rating_draws_do_not_count_as_losses_and_ez_is_applied_once():
+    from unittest.mock import AsyncMock
+    from nonebot_plugin_osubot.draw.rating import PlayerMatchStats
+    from nonebot_plugin_osubot.rating_query import fetch_rating_data, select_games
+
+    game = {
+        "beatmap_id": 1,
+        "team_type": "team-vs",
+        "mods": ["EZ"],
+        "scores": [
+            {"user_id": 1, "score": 5000, "match": {"team": "red", "pass": True}, "mods": ["HD"]},
+            {"user_id": 2, "score": 5000, "match": {"team": "blue", "pass": True}},
+            {"user_id": 3, "score": 2000, "match": {"team": "red", "pass": False}},
+        ],
+    }
+    raw = {"users": [], "match": {}, "events": [{"detail": {"type": "other"}, "game": game}]}
+    data = await fetch_rating_data("123", AsyncMock(return_value=raw))
+    for _ in range(2):
+        games = select_games(data.games, easy=2, exclude_failed=True)
+        assert [row.score for row in games[0].scores] == [10000, 10000]
+        assert PlayerMatchStats(data.users[0], games).win_and_lose == (0, 0, 1)
+
+
+@pytest.mark.asyncio
+async def test_rating_excludes_failed_scores_without_discarding_the_opponent(monkeypatch):
+    from importlib import import_module
+    from unittest.mock import AsyncMock
+
+    rating = import_module("nonebot_plugin_osubot.draw.rating")
+
+    def game(i, red, blue, blue_passed):
+        scores = [
+            {"user_id": 1, "score": red, "match": {"team": "red", "pass": True}},
+            {"user_id": 2, "score": blue, "match": {"team": "blue", "pass": blue_passed}},
+        ]
+        return {"detail": {"type": "other"}, "game": {"beatmap_id": i, "team_type": "team-vs", "scores": scores}}
+
+    raw = {
+        "match": {"name": "Test", "start_time": "2026-01-01T00:00:00Z"},
+        "users": [],
+        "events": [game(1, 10000, 20000, True), game(2, 12000, 1000, False)],
+    }
+    monkeypatch.setattr(rating, "api_info", AsyncMock(return_value=raw))
+    monkeypatch.setattr(rating, "draw_rating_card", AsyncMock(return_value=b"img"))
+    _, result = await rating.draw_rating("123", exclude_failed=True, return_data=True)
+    assert (result["game_count"], result["red_wins"], result["blue_wins"]) == (2, 1, 1)
+    red, blue = result["red_players"][0], result["blue_players"][0]
+    assert (red["total_score"], red["played"], blue["total_score"], blue["played"]) == (22000, 2, 20000, 1)

@@ -408,8 +408,6 @@ def _compact_score_summary(score: UnifiedScore, bp_index: int) -> dict[str, Any]
         else:
             statistics = score.statistics.dict(exclude_none=True)
     mods = [mod.acronym for mod in score.mods if mod.acronym != "CL"] or ["NM"]
-    if "NC" in mods and "DT" in mods:
-        mods.remove("DT")
     ended_at = score.ended_at
     return {
         "index": bp_index,

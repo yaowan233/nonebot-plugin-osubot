@@ -107,7 +107,7 @@ async def test_draw_bp_fetches_user_and_scores_concurrently():
         info_started.set()
         return info
 
-    async def select(*_args):
+    async def select(*_args, **_kwargs):
         await asyncio.wait_for(info_started.wait(), timeout=1)
         score = _score()
         return [score], [score]
@@ -511,3 +511,18 @@ async def test_list_calculates_each_ready_map_once_per_play_while_others_downloa
     assert rows[1].pp is None
     assert sorted(downloads) == [(456, 123, "current"), (456, 124, "current")]
     cover.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_tbp_interval_skips_last_day():
+    from datetime import timedelta, timezone
+    import nonebot_plugin_osubot.draw.bp as bp
+
+    now = datetime.now(timezone(timedelta(hours=8))).replace(tzinfo=None)
+    scores = [SimpleNamespace(ended_at=now - timedelta(hours=h), mods=[]) for h in (8, 25, 165, 175)]
+    with (
+        patch.object(bp, "get_user_scores", new=AsyncMock(return_value=scores)),
+        patch.object(bp, "cal_score_info", side_effect=lambda _, score, source: score),
+    ):
+        _, result = await bp.select_bp_scores("tbp", 1, True, "osu", [], 1, 200, 7, [], "osu", exclude_days=1)
+    assert result == scores[1:3]

@@ -86,9 +86,8 @@ async def test_recent_commands_reply_for_suspicious_maps(monkeypatch, entry, lis
         "mods": [],
         "username": "test",
     }
-    args = (state,) if entry.endswith("list") else (fake_group_message_event_v11(), state)
     with pytest.raises(FinishedException):
-        await getattr(module, entry)(*args)
+        await getattr(module, entry)(fake_group_message_event_v11(), state)
     assert len(replies) == 1
     assert "可疑谱面" in replies[0]
     assert "已停止计算" in replies[0]

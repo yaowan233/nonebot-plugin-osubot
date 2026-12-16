@@ -9,7 +9,7 @@ import operator as op
 
 from .api import plugin_config
 from .schema.beatmapsets import GENRE_NAMES, LANGUAGE_NAMES
-from .mods import matches_mods
+from .mods import clock_rate, matches_mods
 from .utils import mods2list
 
 
@@ -267,16 +267,7 @@ def matches_condition_with_regex(score, key, operator, value):
         miss = getattr(statistics, "miss", None)
         attr = miss == 0 if miss is not None else None
     elif key == "speed":
-        attr = 1.0
-        for mod in getattr(score, "mods", None) or []:
-            if mod.acronym not in {"DT", "NC", "HT", "DC"}:
-                continue
-            default = 0.75 if mod.acronym in {"HT", "DC"} else 1.5
-            try:
-                attr = float((getattr(mod, "settings", None) or {}).get("speed_change", default))
-            except (TypeError, ValueError):
-                attr = default
-            break
+        attr = clock_rate(getattr(score, "mods", None) or [])
     else:
         attr = next(
             (

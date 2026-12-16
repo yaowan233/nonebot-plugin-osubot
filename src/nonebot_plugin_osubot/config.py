@@ -5,6 +5,7 @@ from pydantic import BaseModel, Field
 
 
 class Config(BaseModel):
+    osu_disabled_commands: set[str] = Field(default_factory=set)
     osu_client: Optional[int] = None
     osu_key: Optional[str] = None
     osu_proxy: Optional[Union[str, dict]] = None

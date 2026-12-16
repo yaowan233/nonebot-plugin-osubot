@@ -5,6 +5,7 @@ from __future__ import annotations
 from array import array
 from functools import lru_cache
 from pathlib import Path
+from threading import Lock
 
 from nonebot.log import logger
 
@@ -32,7 +33,7 @@ def dimensions(
             details["OD"] = f"判定 ±{attributes.great_window_ms / rate:.1f} ms"
     rows = []
     for key in keys.split():
-        after = getattr(current, fields[key])
+        after = attributes.cs if key == "KEYS" and attributes else getattr(current, fields[key])
         # A standard map's original circle size is not a key count.
         converted_keys = key == "KEYS" and getattr(original, "mode", None) == "osu"
         before = after if converted_keys else getattr(original, fields[key])
@@ -89,19 +90,47 @@ def _judgement_counts(score: UnifiedScore) -> tuple[int, int]:
     return played, total
 
 
+_count_locks = tuple(Lock() for _ in range(16))
+
+
+@lru_cache(maxsize=128)
+def _cached_count(path: Path, checksum: str | None, mode: int, modified_ns: int, size: int) -> int:
+    if not osu_file_matches_checksum(path, checksum):
+        logger.debug("谱面校验值不符，跳过进度估算 {}", path)
+        return 0
+    try:
+        validate_beatmap(path, mode)
+        return len(_map_timing(path, modified_ns, size, mode == 1)[0])
+    except (ValueError, IndexError, OverflowError) as error:
+        # Keep a malformed revision's negative result. A changed file gets a new key.
+        logger.debug("谱面物件数据无效，跳过进度估算 {}: {}", path, error)
+        return 0
+
+
+def _verified_count(path: Path, checksum: str | None, mode: int) -> int:
+    try:
+        stat = path.stat()
+        with _count_locks[hash(path) % len(_count_locks)]:
+            return _cached_count(path, checksum, mode, stat.st_mtime_ns, stat.st_size)
+    except FileNotFoundError:
+        return 0
+    except OSError as error:
+        # A temporary I/O failure must not poison the cache.
+        logger.debug("无法读取谱面物件数 {}: {}", path, error)
+        return 0
+
+
 def recent_progress(score: UnifiedScore, path: Path) -> float | None:
     """Estimate progress for an unsuccessful list entry without downloading a map."""
     if score.passed and score.rank != "F":
         return None
     beatmap = score.beatmap
-    if not beatmap:
-        return None
-    if score.elapsed_ms is not None and beatmap.total_length > 0:
+    if score.elapsed_ms is not None and beatmap and beatmap.total_length > 0:
         return min(1.0, max(0.0, score.elapsed_ms / (beatmap.total_length * 1000)))
 
     played, total = _judgement_counts(score)
     mode = score.ruleset_id % 4
-    native = not beatmap.convert and beatmap.mode == mode
+    native = beatmap is not None and not beatmap.convert and beatmap.mode == mode
     # A failed stable play can report maximum_statistics for only the played prefix.
     if score.score_version == "stable" and total == played:
         total = 0
@@ -112,14 +141,7 @@ def recent_progress(score: UnifiedScore, path: Path) -> float | None:
         if mode == 0:
             count += beatmap.count_spinners or 0
         if not count and total <= played:
-            try:
-                if osu_file_matches_checksum(path, beatmap.checksum):
-                    validate_beatmap(path, mode)
-                    stat = path.stat()
-                    times, _ = _map_timing(path, stat.st_mtime_ns, stat.st_size, mode == 1)
-                    count = len(times)
-            except (OSError, IndexError, ValueError, OverflowError):
-                pass
+            count = _verified_count(path, beatmap.checksum, mode)
         total = max(total, count)
     if mode in (1, 2) and native:
         total = max(total, beatmap.max_combo or 0)
@@ -133,7 +155,8 @@ def timeline(path: Path, score: UnifiedScore, native: str) -> dict:
     try:
         stat = path.stat()
         times, density = _map_timing(path, stat.st_mtime_ns, stat.st_size, native == "taiko")
-    except (OSError, IndexError, ValueError, OverflowError):
+    except (OSError, IndexError, ValueError, OverflowError) as exc:
+        logger.debug("无法读取谱面时间轴 {}: {}", path, exc)
         times, density = (), ()
     converted = native != ("osu", "taiko", "fruits", "mania")[mode]
     result = {"density": density, "converted": converted, "fail_position": None, "judged_fraction": None}
@@ -144,8 +167,8 @@ def timeline(path: Path, score: UnifiedScore, native: str) -> dict:
     # Converted maps and nested objects can have a different judgement timeline.
     if not converted and mode != 2 and times and played <= len(times) and total in (0, played, len(times)):
         result["fail_position"] = (times[played - 1] - times[0]) / (times[-1] - times[0]) if played else 0.0
-    elif total and played <= total:
-        result["judged_fraction"] = played / total
+    else:
+        result["judged_fraction"] = recent_progress(score, path)
     return result
 
 
@@ -158,7 +181,13 @@ def score_analysis(path: Path, score: UnifiedScore, beatmap: Beatmap, source: st
     effective = getattr(result, "effective_miss_count", None)
     if mode in (0, 1) and effective is not None and abs(effective - (score.statistics.miss or 0)) >= 0.01:
         details["effective_misses"] = effective
-    objects = beatmap.count_circles + beatmap.count_sliders + beatmap.count_spinners
+    attributes = getattr(result, "map_attributes", None)
+    if mode == 1:
+        objects = attributes.n_circles if attributes else beatmap.count_circles if beatmap.mode == "taiko" else 0
+    elif mode == 3:
+        objects = attributes.n_objects if attributes else 0
+    else:
+        objects = beatmap.count_circles + beatmap.count_sliders + beatmap.count_spinners
     try:
         details["fc_pp"], details["ss_pp"] = score_projections(score, str(path), source, objects)
     except Exception as exc:

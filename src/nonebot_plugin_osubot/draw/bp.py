@@ -2,7 +2,7 @@ import asyncio
 import json
 from copy import copy
 import threading
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from io import BytesIO
 from typing import Optional, Union
 
@@ -103,6 +103,7 @@ async def draw_bp(
     source: str,
     *,
     single_if_unique: bool = False,
+    exclude_days: int = 0,
 ) -> BytesIO | tuple[BytesIO, UnifiedScore]:
     info_task = asyncio.create_task(get_user_info_data(uid, mode, source, use_score_cache=True))
     try:
@@ -117,6 +118,7 @@ async def draw_bp(
             day,
             search_condition,
             source,
+            exclude_days=exclude_days,
         )
         if single_if_unique and len(selected) == 1:
             return await draw_selected_score(selected[0], uid, is_lazer, mode, source, info_task)
@@ -136,6 +138,7 @@ async def draw_bp(
         low_bound,
         high_bound,
         day,
+        exclude_days=exclude_days,
         info=info,
     )
 
@@ -151,6 +154,8 @@ async def select_bp_scores(
     day: int,
     search_condition: list,
     source: str,
+    *,
+    exclude_days: int = 0,
 ) -> tuple[list[UnifiedScore], list[UnifiedScore]]:
     """Fetch and filter BP scores without rendering them."""
     api_limit = high_bound if project in {"bp", "firsts"} and not mods and not search_condition else 200
@@ -165,8 +170,10 @@ async def select_bp_scores(
     )
     candidates = scores
     if project == "tbp":
-        cutoff = datetime.now() - timedelta(days=day)
-        candidates = [score for score in candidates if score.ended_at > cutoff]
+        # UnifiedScore stores naive UTC+8 timestamps, regardless of the host timezone.
+        now = datetime.now(timezone(timedelta(hours=8))).replace(tzinfo=None)
+        start, end = now - timedelta(days=day), now - timedelta(days=exclude_days)
+        candidates = [score for score in candidates if start < score.ended_at <= end]
     if mods:
         mods_ls = get_mods_list(candidates, mods, exact=True)
         if low_bound > len(mods_ls):
@@ -174,8 +181,6 @@ async def select_bp_scores(
         candidates = [candidates[i] for i in mods_ls]
     selected = candidates if search_condition else candidates[low_bound - 1 : high_bound]
     for index, score in enumerate(selected):
-        if score.mods and any(mod.acronym == "NC" for mod in score.mods):
-            score.mods = [mod for mod in score.mods if mod.acronym != "DT"]
         selected[index] = cal_score_info(is_lazer, score, source)
     if search_condition:
         selected = await filter_bp_scores(selected, search_condition, source)
@@ -222,9 +227,7 @@ def _modded_view(score: UnifiedScore, stars: dict[int, float]) -> UnifiedScore:
         cs=original.cs or 0,
         drain=original.hp or 0,
     )
-    nc = any(mod.acronym == "NC" for mod in score.mods)
-    mods = [mod for mod in score.mods if not (nc and mod.acronym == "DT")]
-    with_mods(stats, score, mods)
+    with_mods(stats, score, score.mods)
     for key in _MOD_FIELDS:
         if getattr(original, key) is not None:
             setattr(view.beatmap, key, getattr(stats, {"od": "accuracy", "hp": "drain"}.get(key, key)))
@@ -366,6 +369,7 @@ async def draw_pfm(
     day: int = 0,
     *,
     info=None,
+    exclude_days: int = 0,
 ) -> Union[str, BytesIO]:
     if not score_ls_filtered:
         raise NetworkError("未查询到游玩记录")
@@ -401,8 +405,6 @@ async def draw_pfm(
         pp = calculated_pp.get(id(score), score.pp)
         speed_changes = get_speed_change_labels(score.mods)
         mods = [mod.acronym for mod in score.mods]
-        if "NC" in mods and "DT" in mods:
-            mods.remove("DT")
         bp_index = score_indices.get(id(score), fallback_index)
         try:
             cover = thumbnail_data_uri(cover_path, max_width=COVER_SIZE[0], max_height=COVER_SIZE[1])
@@ -456,7 +458,10 @@ async def draw_pfm(
         section_title = "谱面成绩"
         range_label = f"搜索结果 · {len(score_ls_filtered)} 个难度"
     else:
-        section_title, range_label = "新增最佳成绩", f"近 {day} 日"
+        section_title, range_label = (
+            "新增最佳成绩",
+            (f"第 {exclude_days + 1}–{day} 日" if exclude_days else f"近 {day} 日"),
+        )
     payload = {
         "mode": mode,
         "section_title": section_title,

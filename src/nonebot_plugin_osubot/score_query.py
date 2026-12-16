@@ -2,12 +2,11 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from datetime import datetime, timedelta
 from typing import Literal
 
 from expiringdict import ExpiringDict
 
-from .api import build_unified_beatmap, get_user_scores, osu_api
+from .api import build_unified_beatmap, get_user_scores, osu_api, parse_iso_time
 from .utils import FGM
 from .schema import NewScore
 from .schema.score import NewStatistics, UnifiedScore, get_score_version
@@ -35,7 +34,7 @@ def map_score_to_unified(score: NewScore, map_json: dict) -> UnifiedScore:
         rank=score.rank,
         accuracy=score.accuracy * 100,
         total_score=score.total_score,
-        ended_at=datetime.strptime(score.ended_at.replace("Z", ""), "%Y-%m-%dT%H:%M:%S") + timedelta(hours=8),
+        ended_at=parse_iso_time(score.ended_at),
         max_combo=score.max_combo,
         statistics=score.statistics or NewStatistics(),
         legacy_total_score=score.legacy_total_score,

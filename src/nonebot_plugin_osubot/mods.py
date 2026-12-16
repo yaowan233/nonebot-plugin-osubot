@@ -1,6 +1,6 @@
 import math
 
-from .schema.score import Mod, UnifiedScore
+from .schema.score import Mod, UnifiedScore, normalize_nightcore
 
 DEFAULT_SPEED_CHANGE = {"DT": 1.5, "NC": 1.5, "HT": 0.75, "DC": 0.75}
 
@@ -39,6 +39,13 @@ mods_dic = {
     "V2": 1 << 29,
     "MR": 1 << 30,
 }
+
+
+# Used only to distinguish a space-free command suffix from another bot's command.
+COMPACT_MODS = frozenset(mods_dic) | frozenset(
+    "NM FM AC AD AL AP AS BL BR BU CN CO CS DA DC DF DP DS FF FR GR HO IN "
+    "MF MG MU NR NS OS RP SI SP SY TC TP TR WD WG WU".split()
+)
 
 
 def get_mods(mods: int) -> list[Mod]:
@@ -99,11 +106,11 @@ def calc_mods(mods: list[Mod]) -> int:
 def clock_rate(mods: list[Mod]) -> float:
     """Return the single playback rate shared by difficulty, BPM and real-time windows."""
     default = 1.0
-    for mod in mods:
+    for mod in normalize_nightcore(mods):
         if mod.acronym not in DEFAULT_SPEED_CHANGE:
             continue
         default = DEFAULT_SPEED_CHANGE[mod.acronym]
-        if not mod.settings:
+        if not getattr(mod, "settings", None):
             continue
         try:
             value = float(mod.settings.get("speed_change"))
@@ -127,8 +134,5 @@ def get_speed_change_label(mod: Mod) -> str | None:
 
 def get_speed_change_labels(mods: list[Mod]) -> dict[str, str]:
     """Collect visible speed labels, preserving DT settings when NC replaces DT."""
-    labels = {mod.acronym: label for mod in mods if (label := get_speed_change_label(mod))}
-    acronyms = {mod.acronym for mod in mods}
-    if "NC" in acronyms and "NC" not in labels and "DT" in labels:
-        labels["NC"] = labels["DT"]
+    labels = {mod.acronym: label for mod in normalize_nightcore(mods) if (label := get_speed_change_label(mod))}
     return labels

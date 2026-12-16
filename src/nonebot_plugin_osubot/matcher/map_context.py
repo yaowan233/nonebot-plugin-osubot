@@ -14,6 +14,7 @@ class BeatmapContext:
 
 _contexts: ExpiringDict = ExpiringDict(max_len=10000, max_age_seconds=30 * 60)
 _match_ids: ExpiringDict = ExpiringDict(max_len=10000, max_age_seconds=30 * 60)
+_rating_ids: ExpiringDict = ExpiringDict(max_len=10000, max_age_seconds=30 * 60)
 
 
 def _context_key(event: Event) -> str:
@@ -58,7 +59,15 @@ def get_last_map_id(event: Event) -> str | None:
 
 
 def remember_match(event: Event, match_id: str) -> None:
-    _match_ids[_context_key(event)] = match_id
+    # /mp can only draw classic matches. Rating commands can resume either kind.
+    key = _context_key(event)
+    _rating_ids[key] = match_id
+    if match_id.isdecimal():
+        _match_ids[key] = match_id
+
+
+def get_last_rating_id(event: Event) -> str | None:
+    return _rating_ids.get(_context_key(event))
 
 
 def get_last_match_id(event: Event) -> str | None:
@@ -87,3 +96,4 @@ def clear_contexts() -> None:
     """Clear cached contexts; intended for tests."""
     _contexts.clear()
     _match_ids.clear()
+    _rating_ids.clear()

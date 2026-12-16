@@ -110,6 +110,7 @@ def build_bp_fix_payload(
     scores: list[UnifiedScore],
     fixed: list[FixedCandidate],
     avatar_data: str | None,
+    page: int = 1,
 ) -> dict:
     fixed_by_index = {item.index: item for item in fixed}
     original_pp = [float(score.pp or 0) for score in scores]
@@ -132,8 +133,6 @@ def build_bp_fix_payload(
         if candidate.fixed_pp <= old_pp + 0.05 or score.beatmap is None:
             continue
         mods = [mod.acronym.upper() for mod in score.mods]
-        if "NC" in mods and "DT" in mods:
-            mods.remove("DT")
         entries.append(
             {
                 "old_rank": candidate.index + 1,
@@ -158,7 +157,10 @@ def build_bp_fix_payload(
             }
         )
     entries.sort(key=lambda item: item["gain"], reverse=True)
-    entries = entries[:MAX_FIX_ENTRIES]
+    pages = (len(entries) + MAX_FIX_ENTRIES - 1) // MAX_FIX_ENTRIES
+    if pages and not 1 <= page <= pages:
+        raise NetworkError(f"BP Fix 共有 {pages} 页")
+    entries = entries[(page - 1) * MAX_FIX_ENTRIES : page * MAX_FIX_ENTRIES]
     if not entries:
         raise NetworkError("BP 中没有符合条件的可修复掉连成绩")
 
@@ -183,6 +185,8 @@ def build_bp_fix_payload(
         "fixed_pp": current_total + max(0.0, weighted_gain),
         "gain": max(0.0, weighted_gain),
         "candidate_count": len(fixed),
+        "page": page,
+        "pages": pages,
         "entries": entries,
     }
 
@@ -192,6 +196,8 @@ async def draw_bp_fix(
     is_lazer: bool,
     mode: str,
     source: str = "osu",
+    *,
+    page: int = 1,
 ) -> BytesIO:
     server = get_server(source)
     play_mode = server.parse_mode(mode)
@@ -214,7 +220,7 @@ async def draw_bp_fix(
         *(_calculate_fixed_candidate(index, score, semaphore, server, is_lazer) for index, score in candidate_scores)
     )
     fixed = [result for result in results if result is not None]
-    payload = build_bp_fix_payload(info, scores, fixed, None)
+    payload = build_bp_fix_payload(info, scores, fixed, None, page)
     cover_paths = [map_path / str(entry["set_id"]) / "cover.jpg" for entry in payload["entries"]]
     cover_tasks = [
         get_pfm_img(
