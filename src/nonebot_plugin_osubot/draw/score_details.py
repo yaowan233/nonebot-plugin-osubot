@@ -8,7 +8,9 @@ from pathlib import Path
 
 from nonebot.log import logger
 
+from ..beatmap_validation import validate_beatmap
 from ..calculator import MapAttributes
+from ..file import osu_file_matches_checksum
 from ..pp import performance_components, score_projections
 from ..schema import Beatmap
 from ..schema.score import UnifiedScore
@@ -25,7 +27,7 @@ def dimensions(
         if attributes.radius:
             details["CS"] = f"半径 {attributes.radius:.1f} px"
         if attributes.preempt_ms:
-            details["AR"] = f"提前 {attributes.preempt_ms / rate:.0f} ms 出现"
+            details["AR"] = f"提前 {attributes.preempt_ms / rate:.0f} ms"
         if attributes.great_window_ms:
             details["OD"] = f"判定 ±{attributes.great_window_ms / rate:.1f} ms"
     rows = []
@@ -68,6 +70,64 @@ def _map_timing(path: Path, modified_ns: int, size: int, taiko: bool):
     return array("d", times), tuple(bins)
 
 
+def _judgement_counts(score: UnifiedScore) -> tuple[int, int]:
+    """Use the same judgement kinds for both sides, excluding ticks that do not advance the combo."""
+    mode = score.ruleset_id % 4
+    keys = (
+        ("great", "ok", "meh", "miss"),
+        ("great", "ok", "miss"),
+        ("great", "large_tick_hit", "miss"),
+        ("perfect", "great", "good", "ok", "meh", "miss"),
+    )[mode]
+    played = sum(getattr(score.statistics, key, 0) or 0 for key in keys)
+    maximum = score.maximum_statistics or {}
+    total = maximum.get("perfect" if mode == 3 else "great") or 0
+    if mode == 2:
+        if score.score_version != "stable":  # Stable already includes missed droplets in miss.
+            played += score.statistics.large_tick_miss or 0
+        total += maximum.get("large_tick_hit") or 0
+    return played, total
+
+
+def recent_progress(score: UnifiedScore, path: Path) -> float | None:
+    """Estimate progress for an unsuccessful list entry without downloading a map."""
+    if score.passed and score.rank != "F":
+        return None
+    beatmap = score.beatmap
+    if not beatmap:
+        return None
+    if score.elapsed_ms is not None and beatmap.total_length > 0:
+        return min(1.0, max(0.0, score.elapsed_ms / (beatmap.total_length * 1000)))
+
+    played, total = _judgement_counts(score)
+    mode = score.ruleset_id % 4
+    native = not beatmap.convert and beatmap.mode == mode
+    # A failed stable play can report maximum_statistics for only the played prefix.
+    if score.score_version == "stable" and total == played:
+        total = 0
+    if native and mode != 2:
+        count = beatmap.count_circles or 0
+        if mode != 1:
+            count += beatmap.count_sliders or 0
+        if mode == 0:
+            count += beatmap.count_spinners or 0
+        if not count and total <= played:
+            try:
+                if osu_file_matches_checksum(path, beatmap.checksum):
+                    validate_beatmap(path, mode)
+                    stat = path.stat()
+                    times, _ = _map_timing(path, stat.st_mtime_ns, stat.st_size, mode == 1)
+                    count = len(times)
+            except (OSError, IndexError, ValueError, OverflowError):
+                pass
+        total = max(total, count)
+    if mode in (1, 2) and native:
+        total = max(total, beatmap.max_combo or 0)
+    if not total or played > total:
+        return None
+    return played / total
+
+
 def timeline(path: Path, score: UnifiedScore, native: str) -> dict:
     mode = score.ruleset_id % 4
     try:
@@ -80,20 +140,9 @@ def timeline(path: Path, score: UnifiedScore, native: str) -> dict:
     if score.passed:
         return result
 
-    stats = score.statistics.model_dump(exclude_none=True)
-    maximum = score.maximum_statistics or {}
-    keys = (
-        "great ok meh miss",
-        "great ok miss",
-        "great large_tick_hit large_tick_miss miss",
-        "perfect great good ok meh miss",
-    )[mode]
-    played = sum(stats.get(key, 0) for key in keys.split())
-    total = maximum.get("perfect" if mode == 3 else "great") or 0
-    if mode == 2:
-        total += maximum.get("large_tick_hit") or 0
+    played, total = _judgement_counts(score)
     # Converted maps and nested objects can have a different judgement timeline.
-    if not converted and mode != 2 and times and played <= len(times) and total in (0, len(times)):
+    if not converted and mode != 2 and times and played <= len(times) and total in (0, played, len(times)):
         result["fail_position"] = (times[played - 1] - times[0]) / (times[-1] - times[0]) if played else 0.0
     elif total and played <= total:
         result["judged_fraction"] = played / total

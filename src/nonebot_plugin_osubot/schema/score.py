@@ -141,6 +141,7 @@ class UnifiedBeatmap(Base):
 
 class UnifiedScore(Base):
     has_replay: Optional[bool] = None
+    elapsed_ms: Optional[int] = None
     maximum_statistics: Optional[dict] = None
     mods: list[Mod]
     ruleset_id: int

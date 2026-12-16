@@ -521,7 +521,8 @@ async def _get_ppysb_user_scores(
             total_score=i.score,
             ended_at=datetime.strptime(i.play_time, "%Y-%m-%dT%H:%M:%S") + timedelta(hours=8),
             max_combo=i.max_combo,
-            passed=True,
+            passed=i.status != 0 and i.grade != "F",
+            elapsed_ms=i.time_elapsed,
             pp=i.pp,
             statistics=NewStatistics(
                 miss=i.nmiss,

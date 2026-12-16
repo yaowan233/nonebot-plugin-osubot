@@ -117,7 +117,7 @@ def test_score_shows_mod_adjusted_timings_once(mod, speed, expected_ar, expected
     attributes = SimpleNamespace(radius=36.5, preempt_ms=600, great_window_ms=31.5)
     rows = dimensions(original, current, 0, attributes, clock_rate(mods))
     svg = build_score_svg({"dimensions": rows, "bpm": f"{current.bpm:g}", "length": "1:00"})
-    assert f"提前 {expected_ar} ms 出现" in svg
+    assert f">提前 {expected_ar} ms</text>" in svg
     assert f"判定 ±{expected_od:.1f} ms" in svg
     assert "半径 36.5 px" in svg
     assert f"{current.bpm:g} BPM  ·  1:00" in svg
@@ -196,3 +196,99 @@ def test_projection_errors_keep_recorded_score_and_timeline(monkeypatch, tmp_pat
     assert details["effective_misses"] == 1.2
     assert sum(details["density"]) == 2
     assert score.pp == 200
+
+
+def _map(mode=0, **fields):
+    from nonebot_plugin_osubot.schema.score import UnifiedBeatmap
+
+    return UnifiedBeatmap(
+        id=12,
+        set_id=34,
+        title="Map",
+        artist="Artist",
+        creator="Mapper",
+        version="Insane",
+        total_length=100,
+        mode=mode,
+        stars=5.2,
+        **fields,
+    )
+
+
+@pytest.mark.parametrize(
+    ("mode", "stats", "maximum", "expected"),
+    [
+        (0, {"great": 45, "ok": 2, "meh": 1, "miss": 2, "slider_tail_hit": 20}, {"great": 100}, 0.5),
+        (1, {"great": 16, "ok": 1, "miss": 3, "large_bonus": 30}, {"great": 80}, 0.25),
+        (
+            2,
+            {"great": 15, "large_tick_hit": 2, "miss": 2, "large_tick_miss": 1, "small_tick_hit": 66},
+            {"great": 75, "large_tick_hit": 25, "small_tick_hit": 201},
+            0.2,
+        ),
+        (3, {"perfect": 10, "great": 3, "good": 3, "ok": 2, "meh": 1, "miss": 1}, {"perfect": 50}, 0.4),
+    ],
+)
+def test_recent_list_uses_judged_objects_not_max_combo(tmp_path, mode, stats, maximum, expected):
+    from nonebot_plugin_osubot.draw.score_details import recent_progress
+
+    score = _score(mode, False, **stats)
+    score.beatmap = _map(mode)
+    score.score_version = "lazer"
+    score.maximum_statistics = maximum
+    assert recent_progress(score, tmp_path / "missing.osu") == pytest.approx(expected)
+
+
+def test_recent_list_handles_partial_stable_totals_missing_maps_and_elapsed_time(tmp_path):
+    from nonebot_plugin_osubot.draw.score_details import recent_progress
+
+    path = tmp_path / "12.osu"
+    score = _score(0, False, great=1, miss=1)
+    score.score_version = "stable"
+    score.maximum_statistics = {"great": 2}
+    score.beatmap = _map(count_circles=3, count_sliders=1, count_spinners=1)
+    assert recent_progress(score, path) == pytest.approx(0.4)
+    score.beatmap = _map()
+    assert recent_progress(score, path) is None
+    path.write_text("[HitObjects]\n3,4,1000,1,0\n3,4,1200,1,0\n3,4,3000,1,0\n")
+    assert recent_progress(score, path) == pytest.approx(2 / 3)
+    score.beatmap.convert = True
+    assert recent_progress(score, path) is None
+    score.elapsed_ms = 37500
+    assert recent_progress(score, path) == pytest.approx(0.375)
+
+
+@pytest.mark.asyncio
+async def test_recent_list_shows_progress_only_for_unfinished_plays(tmp_path, monkeypatch):
+    from unittest.mock import AsyncMock
+    from xml.etree import ElementTree
+
+    from nonebot_plugin_osubot.draw import bp
+    from nonebot_plugin_osubot.draw.bp_svg import build_bp_svg
+
+    info = SimpleNamespace(id=1, username="tester", country_code="CN", support_level=0, team=None, statistics=None)
+    rows = [_score(0, False, great=60, miss=3), _score(0, True, great=100), _score(0, False, miss=0)]
+    for score in rows:
+        score.mods = []
+        score.beatmap = _map(count_circles=60, count_sliders=40, count_spinners=0)
+    monkeypatch.setattr(bp, "map_path", tmp_path)
+    for method in ("get_pfm_img", "_player_avatar_data_uri", "_team_icon_data", "_banner"):
+        monkeypatch.setattr(bp, method, AsyncMock(return_value=None))
+    osu_file = AsyncMock()
+    monkeypatch.setattr(bp, "ensure_osu_file", osu_file)
+    render = AsyncMock()
+    monkeypatch.setattr(bp, "render_bp_svg", render)
+
+    await bp.draw_pfm("relist", 1, rows, rows, "osu", "osu", low_bound=3, info=info)
+    payload = render.await_args.args[0]
+    svg, height = build_bp_svg(payload)
+    cards = ElementTree.fromstring(svg).findall('.//*[@data-role="beatmap-card"]')
+    assert [c.get("data-index") for c in cards] == ["3", "4", "5"]
+    assert "进度 63%" in "".join(cards[0].itertext())
+    assert cards[1].find('.//*[@data-role="fail-progress"]') is None
+    assert "进度 0%" in "".join(cards[2].itertext())
+    await bp.draw_pfm("bp", 1, rows, rows, "osu", "osu", low_bound=1, high_bound=3, info=info)
+    other, other_height = build_bp_svg(render.await_args.args[0])
+    assert "fail-progress" not in other
+    assert height == other_height
+    osu_file.assert_not_awaited()

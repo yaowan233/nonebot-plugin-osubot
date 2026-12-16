@@ -106,6 +106,22 @@ def _result(play: dict, x: int, top: int) -> tuple[str, int]:
     return content, top + 81 + extra
 
 
+def _progress(play: dict, x: float, top: int) -> str:
+    progress = play.get("fail_progress")
+    if progress is None:
+        return ""
+    bottom = top + page.COVER_HEIGHT
+    label = f"进度 {int(progress * 100 + 0.5)}%"
+    width = text_width(label, 16, font_kind=page.SEMIBOLD) + 22
+    return f"""
+<g data-role="fail-progress">
+<rect x="{x + 13}" y="{bottom - 40}" width="{width}" height="26" rx="8" fill="#211424" fill-opacity=".88"/>
+{headline(x + 24, bottom - 21, label, 16, fill="#ffd9e4")}
+<rect x="{x}" y="{bottom - 5}" width="{page.CARD_WIDTH}" height="5" fill="#211424" fill-opacity=".78"/>
+<rect x="{x}" y="{bottom - 5}" width="{page.CARD_WIDTH * progress:.2f}" height="5" fill="#ff6a96"/>
+</g>"""
+
+
 def _row(plays: list[dict], row: list[tuple[int, float]], top: int) -> tuple[str, int]:
     # Keep the result baselines aligned even when a caption or the Mods wrap.
     labels = [page.caption(plays[i], x + page.PADDING, top) for i, x in row]
@@ -120,6 +136,7 @@ def _row(plays: list[dict], row: list[tuple[int, float]], top: int) -> tuple[str
 <g data-role="beatmap-card" data-index="{int(play["index"])}">
 {page.panel(x, top, page.CARD_WIDTH, bottom - top)}
 {page.cover_card(play.get("cover_data"), play.get("stars"), rank, index, x, top)}
+{_progress(play, x, top)}
 {labels[i][0]}{scores[i][0]}
 </g>""")
     return "".join(parts), bottom

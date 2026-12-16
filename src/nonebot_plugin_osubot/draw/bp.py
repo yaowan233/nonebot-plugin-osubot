@@ -20,6 +20,7 @@ from ..server import ServerFeature
 from .bp_svg import COVER_SIZE, render_bp_svg
 from .info import _profile_background
 from .score import _player_avatar_data_uri, _team_icon_data, cal_score_info, draw_selected_score
+from .score_details import recent_progress
 from .svg_render import thumbnail_data_uri
 from .utils import gather_or_cancel
 from ..score_filters import filter_scores_with_regex, field_name
@@ -407,6 +408,9 @@ async def draw_pfm(
             cover = thumbnail_data_uri(cover_path, max_width=COVER_SIZE[0], max_height=COVER_SIZE[1])
         except OSError:
             cover = None
+        progress = None
+        if project == "relist":
+            progress = recent_progress(score, cover_path.with_name(f"{score.beatmap.id}.osu"))
         return {
             "index": bp_index,
             "title": score.beatmap.title,
@@ -414,6 +418,7 @@ async def draw_pfm(
             "version": score.beatmap.version,
             "cover_data": cover,
             "rank": getattr(score, "rank", None),
+            "fail_progress": progress,
             "combo": getattr(score, "max_combo", None),
             "pp": pp or 0,
             "accuracy": score.accuracy,
