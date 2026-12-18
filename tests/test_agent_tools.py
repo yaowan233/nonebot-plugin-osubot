@@ -1,4 +1,5 @@
 import json
+import asyncio
 from datetime import datetime
 from importlib.util import find_spec
 from io import BytesIO
@@ -866,6 +867,83 @@ async def test_send_osu_recent_or_pr_returns_structured_score(monkeypatch):
     assert result["scores"][0]["score"]["rank"] == "A"
     assert "bp_index" not in result["scores"][0]
     assert sent == [b"score-image"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stage", ["lookup", "score"])
+async def test_recent_tool_times_out_before_delivery_and_cleans_up(monkeypatch, stage):
+    from nonebot_plugin_osubot import agent_tools
+
+    stopped = asyncio.Event()
+
+    async def block():
+        try:
+            await asyncio.Event().wait()
+        finally:
+            stopped.set()
+
+    async def resolve(*args, **kwargs):
+        if stage == "lookup":
+            await block()
+        return agent_tools.ResolvedOsuUser(42, "player", "3")
+
+    async def draw(*args, **kwargs):
+        await block()
+
+    sent = AsyncMock()
+    monkeypatch.setattr(agent_tools, "_recent_query_timeout", lambda: 0.04)
+    monkeypatch.setattr(agent_tools, "_resolve_osu_user", resolve)
+    monkeypatch.setattr(agent_tools, "draw_score", draw)
+    monkeypatch.setattr(agent_tools, "_send_image", sent)
+    bundle = agent_tools.build_osu_agent_tools(SimpleNamespace(user_id="1", send_target=None))
+    recent = next(tool for tool in bundle.tools if tool.name == "send_osu_recent_or_pr")
+    result = await asyncio.wait_for(recent.ainvoke({"kind": "recent"}), timeout=1)
+
+    assert "超时" in result
+    assert stopped.is_set()
+    sent.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_recent_tool_preserves_external_cancellation(monkeypatch):
+    from nonebot_plugin_osubot import agent_tools
+
+    started = asyncio.Event()
+
+    async def draw(*args, **kwargs):
+        started.set()
+        await asyncio.Event().wait()
+
+    user = agent_tools.ResolvedOsuUser(42, "player", "3")
+    sent = AsyncMock()
+    monkeypatch.setattr(agent_tools, "_resolve_osu_user", AsyncMock(return_value=user))
+    monkeypatch.setattr(agent_tools, "draw_score", draw)
+    monkeypatch.setattr(agent_tools, "_send_image", sent)
+    bundle = agent_tools.build_osu_agent_tools(SimpleNamespace(user_id="1", send_target=None))
+    recent = next(tool for tool in bundle.tools if tool.name == "send_osu_recent_or_pr")
+    task = asyncio.create_task(recent.ainvoke({"kind": "recent"}))
+    await asyncio.wait_for(started.wait(), timeout=1)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    sent.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_recent_tool_skips_delivery_if_request_expired_during_draw(monkeypatch):
+    from nonebot_plugin_osubot import agent_tools
+
+    user = agent_tools.ResolvedOsuUser(42, "player", "3")
+    monkeypatch.setattr(agent_tools, "_resolve_osu_user", AsyncMock(return_value=user))
+    monkeypatch.setattr(agent_tools, "draw_score", AsyncMock(return_value=(BytesIO(b"image"), _make_score())))
+    monkeypatch.setattr(agent_tools, "is_request_active", AsyncMock(side_effect=[True, False]))
+    sent = AsyncMock()
+    monkeypatch.setattr(agent_tools, "_send_image", sent)
+    ctx = SimpleNamespace(user_id="1", session_id="group", request_id="obsolete", send_target=None)
+    bundle = agent_tools.build_osu_agent_tools(ctx)
+    recent = next(tool for tool in bundle.tools if tool.name == "send_osu_recent_or_pr")
+    assert "过期" in await recent.ainvoke({"kind": "pr"})
+    sent.assert_not_awaited()
 
 
 @pytest.mark.asyncio

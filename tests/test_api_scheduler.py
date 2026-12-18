@@ -54,6 +54,95 @@ async def test_foreground_request_is_not_blocked_by_background_work():
 
 
 @pytest.mark.asyncio
+async def test_cancelled_caller_releases_the_only_foreground_slot():
+    from nonebot_plugin_osubot.network.scheduler import OsuApiScheduler
+
+    scheduler = OsuApiScheduler(max_concurrency=2, foreground_rate=10_000)
+    started = asyncio.Event()
+    stopped = asyncio.Event()
+
+    async def blocked():
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            stopped.set()
+
+    async def next_request():
+        return _response(200)
+
+    try:
+        caller = asyncio.create_task(scheduler.request(blocked))
+        await asyncio.wait_for(started.wait(), timeout=1)
+        caller.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await caller
+        await asyncio.wait_for(stopped.wait(), timeout=0.5)
+        assert (await asyncio.wait_for(scheduler.request(next_request), timeout=0.5)).status_code == 200
+        assert scheduler.snapshot().in_flight == 0
+        assert scheduler.snapshot().completed == 1
+    finally:
+        await scheduler.close()
+
+
+@pytest.mark.asyncio
+async def test_cancelled_query_does_not_continue_retrying():
+    from nonebot_plugin_osubot.network.scheduler import OsuApiScheduler
+
+    backoff = asyncio.Event()
+    stopped = asyncio.Event()
+    calls = 0
+
+    async def sleep(_delay):
+        backoff.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            stopped.set()
+
+    async def unavailable():
+        nonlocal calls
+        calls += 1
+        return _response(503)
+
+    scheduler = OsuApiScheduler(max_concurrency=2, sleep=sleep)
+    try:
+        task = asyncio.create_task(scheduler.request(unavailable))
+        await asyncio.wait_for(backoff.wait(), timeout=1)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        await asyncio.wait_for(stopped.wait(), timeout=0.5)
+        assert calls == 1
+    finally:
+        await scheduler.close()
+
+
+@pytest.mark.asyncio
+async def test_cancelled_operation_does_not_cancel_its_caller_or_kill_the_worker():
+    from nonebot_plugin_osubot.network.scheduler import OsuApiScheduler
+
+    scheduler = OsuApiScheduler(max_concurrency=2, foreground_rate=10_000)
+    workers = []
+
+    async def cancelled():
+        workers.extend(scheduler._workers)
+        raise asyncio.CancelledError
+
+    async def next_request():
+        return _response(200)
+
+    try:
+        with pytest.raises(httpx.RequestError):
+            await scheduler.request(cancelled)
+        assert (await asyncio.wait_for(scheduler.request(next_request), timeout=0.5)).status_code == 200
+        assert scheduler._workers == workers
+        assert scheduler.snapshot().failed == 1
+    finally:
+        await scheduler.close()
+
+
+@pytest.mark.asyncio
 async def test_scheduler_retries_429_and_5xx_but_not_404():
     from nonebot_plugin_osubot.network.scheduler import OsuApiScheduler
 

@@ -657,9 +657,20 @@ def _bp_tool_result(
 
 
 async def _is_context_request_active(ctx: AgentToolContext) -> bool:
-    if ctx.request_id is None:
+    if getattr(ctx, "request_id", None) is None:
         return True
     return await is_request_active(ctx.session_id, ctx.request_id)
+
+
+def _recent_query_timeout() -> float:
+    """Bound lookup and rendering, reserving time for delivery before the agent cancels the tool."""
+    try:
+        from nonebot_plugin_ai_groupmate.runtime_config import get_runtime_config
+    except ImportError:
+        budget = 30.0  # Default for hosts without runtime configuration.
+    else:
+        budget = getattr(get_runtime_config(), "agent_tool_timeout_seconds", 30.0)
+    return min(25.0, budget * 0.8)
 
 
 async def _query_bp_scores(
@@ -1473,20 +1484,31 @@ def build_osu_agent_tools(ctx: AgentToolContext) -> AgentToolBundle:
                 return "index 必须大于等于 1"
             score_type = "pr" if kind.lower() == "pr" else "recent"
             source = _normalize_source(source)
-            user = await _resolve_osu_user(ctx, username, source, target_user_id)
-            mode = _resolve_mode(mode, user, source)
-            is_lazer = _resolve_is_lazer(is_lazer)
-            data, score = await draw_score(
-                score_type,
-                user.user_id,
-                is_lazer,
-                NGM[mode],
-                [],
-                [],
-                source,
-                index,
-                return_score=True,
-            )
+            if not await _is_context_request_active(ctx):
+                return "请求已过期，未查询最近成绩。"
+
+            async def prepare_score():
+                user = await _resolve_osu_user(ctx, username, source, target_user_id)
+                ruleset = NGM[_resolve_mode(mode, user, source)]
+                data, score = await draw_score(
+                    score_type,
+                    user.user_id,
+                    _resolve_is_lazer(is_lazer),
+                    ruleset,
+                    [],
+                    [],
+                    source,
+                    index,
+                    return_score=True,
+                )
+                return user, ruleset, data, score
+
+            try:
+                user, ruleset, data, score = await asyncio.wait_for(prepare_score(), timeout=_recent_query_timeout())
+            except asyncio.TimeoutError:
+                return "查询最近成绩超时，未发送图片，请稍后再试。"
+            if not await _is_context_request_active(ctx):
+                return "请求已过期，未发送最近成绩图。"
             await _send_image(ctx, data)
             label = "最近 best" if score_type == "pr" else "最近"
             text = json.dumps(
@@ -1494,7 +1516,7 @@ def build_osu_agent_tools(ctx: AgentToolContext) -> AgentToolBundle:
                     "status": "sent",
                     "message": f"已发送 {user.name} 的第 {index} 个{label}成绩，并返回结构化成绩。",
                     "player": user.name,
-                    "mode": NGM[mode],
+                    "mode": ruleset,
                     "scores": [_score_to_bp_summary(score)],
                 },
                 ensure_ascii=False,
