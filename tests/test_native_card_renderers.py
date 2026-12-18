@@ -186,7 +186,7 @@ def test_mod_strip_hides_nm_and_preserves_custom_speed_mod_artwork():
     assert 'x="94.6875" y="0" width="42.1875" height="30"' in svg
 
 
-def test_info_and_score_history_use_the_unified_mod_strip():
+def test_info_and_score_history_share_grade_art_and_mod_glyphs():
     from nonebot_plugin_osubot.draw.info_svg import _bp_row
     from nonebot_plugin_osubot.draw.score_history_svg import _row
 
@@ -214,21 +214,13 @@ def test_info_and_score_history_use_the_unified_mod_strip():
     assert "★ 4.00" not in long_row
     assert "含模组" not in long_row
 
-    history_svg = _row(
-        {
-            **shared,
-            "index": 1,
-            "score": 1_000_000,
-            "combo": 500,
-            "judgements": [],
-            "date": "2026.01.01",
-        },
-        0,
-    )
-    assert history_svg.count("<image") == 2
-    assert 'width="53.4375" height="38"' in history_svg
-    assert 'x="1061.9375" y="342" width="53.4375" height="38"' in history_svg
-    assert 'data-role="mod-settings"' in history_svg
+    play = {**shared, "index": 1, "score": 1_000_000, "combo": 500, "judgements": [], "date": "2026.01.01"}
+    history_svg, _ = _row([play], 0, "STD")
+    assert history_svg.count("<image") == 3
+    assert ">DT 1.30×</text>" in history_svg
+    assert ">HD</text>" in history_svg
+    assert ">NM</text>" not in history_svg
+    assert history_svg.count('data-role="star-pill"') == 1
 
 
 @pytest.mark.asyncio

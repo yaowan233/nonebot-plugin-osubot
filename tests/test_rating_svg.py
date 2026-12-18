@@ -1,4 +1,5 @@
 from io import BytesIO
+from xml.etree import ElementTree
 
 import pytest
 from PIL import Image
@@ -58,7 +59,7 @@ def _data(team_type: str, count: int = 8) -> dict:
 
 @pytest.mark.parametrize(
     ("team_type", "count", "expected_height"),
-    [("team-vs", 8, 900), ("team-vs", 16, 1061), ("head-to-head", 8, 1011)],
+    [("team-vs", 8, 1122), ("team-vs", 16, 1678), ("head-to-head", 8, 1122), ("head-to-head", 9, 1261)],
 )
 def test_rating_svg_uses_dynamic_layout_height(team_type: str, count: int, expected_height: int):
     from nonebot_plugin_osubot.draw.rating_svg import build_rating_svg
@@ -69,6 +70,46 @@ def test_rating_svg_uses_dynamic_layout_height(team_type: str, count: int, expec
     assert f'height="{expected_height}"' in svg
     assert "OSUBOT Summer Cup Finals" in svg
     assert "player-1" in svg
+    assert 'data-font="torus"' in svg
+    assert svg.count('data-role="match-mvp"') == 1
+    assert svg.count('data-role="rating-player"') == count
+    assert all(s in svg for s in ("本场 MVP", "OSUPLUS", "MP 12345", "2.50", "8,000,000", "700,000"))
+    if team_type == "team-vs":
+        assert all(s in svg for s in ("Crimson Nova", "Azure Echo", "8W—2L", "80.0%", "胜率"))
+    else:
+        assert all(s in svg for s in ("5 / 10", "50.0%", "最高评分", "最多 TOP 1", "平均评分", "最高总分"))
+        assert "Crimson Nova" not in svg
+
+
+def test_rating_keeps_global_ranks_and_aligns_cards_with_uneven_rosters():
+    from nonebot_plugin_osubot.draw.rating_svg import build_rating_svg
+
+    data = _data("team-vs", 5)
+    data["players"][0]["name"] = "VeryLongContestantName" * 2 + "End"
+    data["players"][1]["team"] = "red"
+    data["red_players"] = [p for p in data["players"] if p["team"] == "red"]
+    data["blue_players"] = [p for p in data["players"] if p["team"] == "blue"]
+    svg, height = build_rating_svg(data)
+    cards = ElementTree.fromstring(svg).findall('.//*[@data-role="rating-player"]')
+    assert [c.get("data-rank") for c in cards] == ["1", "4", "2", "3", "5"]
+    rects = [c.find("{*}rect") for c in cards]
+    assert rects[0].get("height") == rects[1].get("height")
+    assert float(rects[0].get("height")) > float(rects[-1].get("height"))
+    assert float(rects[-1].get("y")) + float(rects[-1].get("height")) < height
+    assert "End" in "".join(cards[0].itertext())
+
+
+def test_rating_centers_unpaired_individual_and_preserves_first_place_rate():
+    from nonebot_plugin_osubot.draw.rating_svg import build_rating_svg
+
+    data = _data("head-to-head", 5)
+    svg, _ = build_rating_svg(data)
+    root = ElementTree.fromstring(svg)
+    last = root.findall('.//*[@data-role="rating-player"]')[-1]
+    rect = last.find("{*}rect")
+    assert 2 * float(rect.get("x")) + float(rect.get("width")) == float(root.get("width"))
+    assert "1 / 10" in "".join(last.itertext())
+    assert "10.0%" in "".join(last.itertext())
 
 
 @pytest.mark.asyncio
@@ -80,7 +121,8 @@ async def test_rating_svg_renders_without_browser(team_type: str):
 
     assert isinstance(result, BytesIO)
     with Image.open(result) as image:
-        assert image.size == (1280, 900 if team_type == "team-vs" else 1011)
+        assert image.format == "JPEG"
+        assert image.size == (1800, 1122)
 
 
 @pytest.mark.asyncio

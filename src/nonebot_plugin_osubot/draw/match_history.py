@@ -6,7 +6,6 @@ from statistics import mode
 from ..api import api_info
 from ..match_room import convert_room_to_match, is_room_response
 from ..schema.match import Match, parse_match_times
-from .image_utils import compress_jpeg
 from .match_svg import render_match_svg
 from .native_assets import image_source_data_uri
 
@@ -328,8 +327,7 @@ async def draw_match_history(
         chunks = _chunk_games(data["games"])
         page_count = len(chunks)
 
-        # agent_tools 的兼容入口只消费一张图片和结构化数据；避免把其余页面
-        # 都交给 Playwright 渲染后再丢弃。
+        # The agent consumes only page one. The native renderer already returns an encoded JPEG.
         if return_data:
             page_data = {
                 **data,
@@ -337,8 +335,7 @@ async def draw_match_history(
                 "page_index": 1,
                 "page_count": page_count,
             }
-            img = await draw_match_card(page_data)
-            return compress_jpeg(img), data
+            return await draw_match_card(page_data), data
 
         for page_index, chunk in enumerate(chunks, start=1):
             page_data = {
@@ -347,7 +344,6 @@ async def draw_match_history(
                 "page_index": page_index,
                 "page_count": page_count,
             }
-            img = await draw_match_card(page_data)
-            pages.append(compress_jpeg(img))
+            pages.append(await draw_match_card(page_data))
 
     return pages

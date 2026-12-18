@@ -13,7 +13,6 @@ from ..api import get_map_scores, get_server, get_user_info_data, osu_api, parse
 from ..file import ensure_osu_file, get_pfm_img, map_path
 from .score import _player_avatar_data_uri, cal_score_info, filter_map_scores
 from .score_history_svg import render_score_history_svg
-from .static import ColorArr
 from .svg_render import file_data_uri
 
 
@@ -54,6 +53,7 @@ def _judgements(score: UnifiedScore) -> list[tuple[str, int]]:
         values = [
             ("水果", stats.great),
             ("大果粒", stats.large_tick_hit),
+            ("小果粒", stats.small_tick_hit),
             ("小果粒漏", stats.small_tick_miss),
             ("MISS", stats.miss),
         ]
@@ -67,17 +67,6 @@ def _judgements(score: UnifiedScore) -> list[tuple[str, int]]:
             ("MISS", stats.miss),
         ]
     return [(label, int(value or 0)) for label, value in values]
-
-
-def _star_style(stars: float) -> tuple[str, str]:
-    if stars < 0.1:
-        color = "#aaaaaa"
-    elif stars >= 9:
-        color = "#000000"
-    else:
-        red, green, blue, _alpha = ColorArr[int(stars * 100)]
-        color = f"#{red:02x}{green:02x}{blue:02x}"
-    return color, "#101925" if stars < 6.5 else "#ffd966"
 
 
 async def draw_score_history(
@@ -131,6 +120,9 @@ async def draw_score_history(
         ensure_osu_file(beatmap.beatmapset_id, map_id, beatmap.checksum),
     )
 
+    server = get_server(source)
+    show_client = server.supports(ServerFeature.SCORE_VERSION)
+
     def build_play(offset: int, score: UnifiedScore) -> dict:
         score = cal_score_info(is_lazer, score, source)
         pp_value = float(score.pp or 0)
@@ -141,7 +133,6 @@ async def draw_score_history(
             pass
         speed_changes = get_speed_change_labels(score.mods)
         mod_names = [mod.acronym for mod in score.mods]
-        star_color, star_text = _star_style(stars)
         return {
             "index": offset,
             "rank": score.rank,
@@ -151,15 +142,11 @@ async def draw_score_history(
             "accuracy": score.accuracy,
             "combo": score.max_combo,
             "stars": stars,
-            "star_color": star_color,
-            "star_text": star_text,
             "mods": mod_names,
             "speed_changes": speed_changes,
             "judgements": _judgements(score),
             "date": score.ended_at.strftime("%Y.%m.%d %H:%M"),
-            "score_version": (
-                score.score_version if get_server(source).supports(ServerFeature.SCORE_VERSION) else None
-            ),
+            "score_version": score.score_version if show_client else None,
         }
 
     plays = await asyncio.gather(
@@ -170,10 +157,9 @@ async def draw_score_history(
     plays[best_key]["best"] = True
     statistics = info.statistics.model_dump() if info.statistics else {}
     avatar_data = await _player_avatar_data_uri(info, source)
-    map_star_color, map_star_text = _star_style(beatmap.difficulty_rating)
     data = {
-        "source": get_server(source).label,
-        "score_version": "Stable" if not is_lazer else "Lazer + Stable",
+        "source": server.label,
+        "score_version": ("Lazer + Stable" if is_lazer else "Stable") if show_client else None,
         "mode": mode,
         "generated_at": datetime.now().strftime("%Y/%m/%d %H:%M:%S"),
         "disclaimer": (
@@ -181,13 +167,14 @@ async def draw_score_history(
             if lookup.origin == "history"
             else "每种 Mod 组合显示 osu! API 当前保留的最佳成绩，不代表全部历史尝试"
             if lookup.origin == "official"
-            else f"显示 {get_server(source).label} 当前可返回的谱面成绩"
+            else f"显示 {server.label} 当前可返回的谱面成绩"
         ),
         "user": {
             "id": info.id,
             "name": info.username,
             "avatar_data": avatar_data,
             "country": info.country_code,
+            "support_level": getattr(info, "support_level", 0),
             "pp": statistics.get("pp", 0),
             "global_rank": statistics.get("global_rank"),
         },
@@ -199,8 +186,6 @@ async def draw_score_history(
             "version": beatmap.version,
             "creator": beatmap.beatmapset.creator,
             "stars": beatmap.difficulty_rating,
-            "star_color": map_star_color,
-            "star_text": map_star_text,
             "bpm": beatmap.bpm,
             "cover_data": file_data_uri(cover_path) if cover_path.exists() else None,
         },

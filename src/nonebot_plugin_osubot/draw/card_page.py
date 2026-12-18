@@ -166,8 +166,10 @@ def header(
 """
 
 
-def player_header(user: dict, mode: str, stamp: str, artwork: str | None, *, external_banner: bool) -> str:
-    stats = user.get("statistics") or {}
+def player_header(
+    user: dict, mode: str, stamp: str, artwork: str | None, *, external_banner: bool, show_uid: bool = False
+) -> str:
+    stats = user.get("statistics") or user
     team = user.get("team") or {}
     x = MARGIN + 144
     country = user.get("country") or "--"
@@ -179,13 +181,15 @@ def player_header(user: dict, mode: str, stamp: str, artwork: str | None, *, ext
     region_x = country_x + (40 if flag else 0)
     rank = f"#{number(stats['global_rank'])}" if stats.get("global_rank") else "—"
     summary = f"全球 {rank}    ·    {number(stats.get('pp'), 1)} pp"
+    if show_uid and user.get("id"):
+        summary += f"    ·    UID {user['id']}"
     team_x = x + text_width(summary, 22) + 24
     team_uri = team.get("flag_data")
     team_label_x = team_x + (43 if team_uri else 0)
     team_name = team.get("short_name") or team.get("name") or ""
     return f"""
 {banner(artwork, external=external_banner)}
-{masthead(WIDTH, mode, stamp, inset=MARGIN)}
+{page_title(mode, stamp)}
 {avatar(user.get("avatar_data"), name, MARGIN + 58, 154, 116, "bp-avatar")}
 {headline(x, 145, name, 44)}
 {hearts}{image(flag, country_x, 119, 32, 24, contain=True)}
@@ -204,13 +208,10 @@ def score_footer(play: dict, x: float, y: float) -> tuple[str, int]:
     return mods + text(x + INNER, y, date, 12, anchor="end", fill=DIM), extra
 
 
-def summary(title: str, subtitle: str, facts: list[tuple[str, str]] | tuple[tuple[str, str], ...] = ()) -> str:
+def summary_facts(facts: list[tuple[str, str]] | tuple[tuple[str, str], ...]) -> tuple[int, str]:
     col = min(226, 1100 // max(1, len(facts)))
     start = WIDTH - MARGIN - col * len(facts)
-    parts = [
-        fitted_text(MARGIN, BANNER + 60, title, 35, start - MARGIN - 16, fill=INK, font_kind=SEMIBOLD),
-        fitted_text(MARGIN, BANNER + 99, subtitle, 20, start - MARGIN - 16, fill=SUBTLE),
-    ]
+    parts = []
     for i, (label, value) in enumerate(facts):
         x = start + col * i
         if i:
@@ -218,7 +219,16 @@ def summary(title: str, subtitle: str, facts: list[tuple[str, str]] | tuple[tupl
         parts.append(fitted_text(x + col / 2, BANNER + 54, label, 18, col - 12, fill=SUBTLE, anchor="middle"))
         size = fit_text(value, col - 18, 31, 18, font_kind=SEMIBOLD)
         parts.append(headline(x + col / 2, BANNER + 96, value, size, fill=INK, anchor="middle"))
-    return "".join(parts)
+    return start, "".join(parts)
+
+
+def summary(title: str, subtitle: str, facts: list[tuple[str, str]] | tuple[tuple[str, str], ...] = ()) -> str:
+    start, details = summary_facts(facts)
+    return (
+        fitted_text(MARGIN, BANNER + 60, title, 35, start - MARGIN - 16, fill=INK, font_kind=SEMIBOLD)
+        + fitted_text(MARGIN, BANNER + 99, subtitle, 20, start - MARGIN - 16, fill=SUBTLE)
+        + details
+    )
 
 
 def metrics(values: list[tuple[str, str, str]]) -> str:
