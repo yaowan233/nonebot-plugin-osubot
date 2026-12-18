@@ -2,19 +2,24 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass
+from datetime import datetime
 from io import BytesIO
+from math import isfinite
+from pathlib import Path
 
 from nonebot.log import logger
+from osu_tools import CalculationResult
 
 from ..api import get_server, get_user_info_data, get_user_scores
 from ..exceptions import NetworkError
-from ..server import GameServer, ModeVariant, ServerFeature
-from ..file import ensure_osu_file, get_pfm_img, map_path
-from ..performance import PerformanceScenario, calculate_performance_scenarios
-from ..schema.score import UnifiedScore
+from ..server import GameServer, ModeVariant, Ruleset, ServerFeature
+from ..file import ensure_osu_file
+from ..mods import get_speed_change_labels
+from ..pp import get_osu_calculator
+from ..schema.score import Mod, UnifiedScore
+from .bp import score_cover_data, score_cover_paths, score_player_assets
 from .bp_fix_svg import render_bp_fix_svg
-from .score import _player_avatar_data_uri
-from .svg_render import thumbnail_data_uri
+from .utils import gather_or_cancel
 
 
 BP_WEIGHT = 0.95
@@ -30,35 +35,88 @@ class FixedCandidate:
     stars: float = 0.0
 
 
-def _object_count(score: UnifiedScore) -> int:
-    beatmap = score.beatmap
-    if beatmap is not None:
-        count = sum(int(value or 0) for value in (beatmap.count_circles, beatmap.count_sliders, beatmap.count_spinners))
-        if count:
-            return count
-    statistics = score.statistics
-    fields = ("great", "ok", "meh", "miss")
-    if score.ruleset_id % 4 == 2:
-        fields = ("great", "large_tick_hit", "small_tick_hit", "small_tick_miss", "miss")
-    elif score.ruleset_id % 4 == 3:
-        fields = ("perfect", "great", "good", "ok", "meh", "miss")
-    return sum(int(getattr(statistics, field, 0) or 0) for field in fields)
+def _is_fixable(score: UnifiedScore, max_combo: int) -> bool:
+    """Yumu BF compares both miss and low-judgement counts to the combo ceiling."""
+    if max_combo <= 0:
+        return False
+    stats = score.statistics
+    misses = stats.miss or 0
+    if misses > 0 and 100 * misses <= max_combo:
+        return True
+    if score.ruleset_id == Ruleset.MANIA:
+        low = (stats.ok or 0) + (stats.meh or 0) + misses
+        return 100 * low <= 3 * max_combo
+    if score.ruleset_id == Ruleset.FRUITS:
+        return False
+    # Kotlin roundToInt rounds half up, unlike Python's round.
+    return not misses and score.max_combo < (98 * max_combo + 50) // 100
 
 
 def is_fix_candidate(score: UnifiedScore) -> bool:
-    """Return whether a BP is a small enough choke to include in BP Fix."""
-    if not score.passed or score.beatmap is None or score.pp is None:
+    """Defer the final check to the calculator when a compact or converted map lacks a reliable combo."""
+    beatmap = score.beatmap
+    if not score.passed or beatmap is None or score.pp is None:
         return False
-    if score.rank.upper() in {"X", "XH"}:
-        return False
+    if beatmap.max_combo and not beatmap.convert:
+        return _is_fixable(score, beatmap.max_combo)
+    if score.ruleset_id == Ruleset.FRUITS:
+        return bool(score.statistics.miss)
+    return score.ruleset_id == Ruleset.MANIA or not score.is_perfect_combo
 
-    misses = int(score.statistics.miss or 0)
-    if misses:
-        object_count = _object_count(score)
-        return object_count > 0 and misses / object_count <= 0.01
 
-    map_max_combo = score.beatmap.max_combo
-    return map_max_combo is None or score.max_combo < map_max_combo
+def _fc_judgements(score: UnifiedScore, lazer: bool) -> dict[str, int]:
+    """Reconstruct the FC from hit counts without changing the original score."""
+    stats = score.statistics.model_dump(exclude_none=True)
+    maximum = score.maximum_statistics or {}
+    misses = stats.get("miss", 0)
+    stats["miss"] = 0
+    great = stats.get("great", 0)
+    if score.ruleset_id == Ruleset.MANIA:
+        # Yumu's rosu path splits the remaining judgements by the original MAX:300 ratio.
+        # Long-note combo ticks must never become extra key judgements.
+        perfect = stats.get("perfect", 0)
+        high = perfect + great
+        lower = sum(stats.get(key, 0) for key in ("good", "ok", "meh"))
+        total = max(high + misses, (maximum.get("perfect") or 0) - lower)
+        stats["perfect"] = total * perfect // max(high, 1)
+        stats["great"] = total - stats["perfect"]
+    elif score.ruleset_id == Ruleset.TAIKO:
+        stats["great"] = max(great + misses, (maximum.get("great") or 0) - stats.get("ok", 0))
+    elif score.ruleset_id == Ruleset.FRUITS:
+        # Stable counts missed droplets in miss. Lazer reports them separately.
+        drops = stats.get("large_tick_miss", 0)
+        fruits = misses if lazer else max(0, misses - drops)
+        stats["great"] = maximum.get("great") or great + fruits
+        # Legacy servers can expose droplets only as 100, 50 and katu.
+        hit_drops = stats.get("large_tick_hit") or stats.get("ok", 0)
+        stats["large_tick_hit"] = maximum.get("large_tick_hit") or hit_drops + drops
+        stats["large_tick_miss"] = 0
+        # Tiny droplets affect accuracy but never break a combo.
+        stats["small_tick_hit"] = stats.get("small_tick_hit") or stats.get("meh", 0)
+        stats["small_tick_miss"] = stats.get("small_tick_miss") or stats.get("good", 0)
+    else:
+        stats["great"] = great + misses
+        stats["large_tick_hit"] = stats.get("large_tick_hit", 0) + stats.get("large_tick_miss", 0)
+        stats["large_tick_miss"] = 0
+        if maximum.get("slider_tail_hit"):
+            stats["slider_tail_hit"] = maximum["slider_tail_hit"]
+    return stats
+
+
+def _calculate_fc(path: Path, score: UnifiedScore, lazer: bool) -> CalculationResult:
+    stats = _fc_judgements(score, lazer)
+    mods = list(score.mods)
+    if not lazer and not any(mod.acronym == "CL" for mod in mods):
+        mods.append(Mod(acronym="CL"))
+    return get_osu_calculator().calculate(
+        file_path=str(path),
+        mode=score.ruleset_id,
+        mods=mods,
+        acc=score.accuracy,
+        statistics=stats,
+        combo=None,  # use the modded map's maximum
+        legacy_total_score=score.legacy_total_score or None,
+    )
 
 
 async def _calculate_fixed_candidate(
@@ -74,29 +132,12 @@ async def _calculate_fixed_candidate(
     async with semaphore:
         try:
             osu_file = await ensure_osu_file(beatmap.set_id, beatmap.id, beatmap.checksum)
-            point = (
-                await asyncio.to_thread(
-                    calculate_performance_scenarios,
-                    osu_file,
-                    score.ruleset_id % 4,
-                    score.mods,
-                    [
-                        PerformanceScenario(
-                            accuracy=score.accuracy,
-                            misses=0,
-                            combo=None,
-                            lazer=server.descriptor.score_uses_lazer(
-                                score.score_version,
-                                requested_lazer,
-                            ),
-                        )
-                    ],
-                )
-            )[0]
+            lazer = server.descriptor.score_uses_lazer(score.score_version, requested_lazer)
+            point = await asyncio.to_thread(_calculate_fc, osu_file, score, lazer)
         except Exception as error:
             logger.debug(f"BP Fix 跳过谱面 {beatmap.id}: {error}")
             return None
-    if int(score.statistics.miss or 0) == 0 and score.max_combo >= point.max_combo:
+    if not _is_fixable(score, point.max_combo) or not isfinite(point.pp) or point.pp <= 0:
         return None
     return FixedCandidate(index=index, fixed_pp=point.pp, max_combo=point.max_combo, stars=point.stars)
 
@@ -112,25 +153,27 @@ def build_bp_fix_payload(
     avatar_data: str | None,
     page: int = 1,
 ) -> dict:
-    fixed_by_index = {item.index: item for item in fixed}
     original_pp = [float(score.pp or 0) for score in scores]
-    hypothetical = [
-        (
-            max(original_pp[index], fixed_by_index[index].fixed_pp) if index in fixed_by_index else original_pp[index],
-            index,
-        )
-        for index in range(len(scores))
-    ]
-    hypothetical.sort(key=lambda item: item[0], reverse=True)
-    new_rank = {original_index: rank for rank, (_pp, original_index) in enumerate(hypothetical, start=1)}
-    weighted_gain = _weighted_pp([item[0] for item in hypothetical]) - _weighted_pp(original_pp)
-    current_total = float(info.statistics.pp) if info.statistics else _weighted_pp(original_pp)
+    original_sum = sum(
+        score.weighted_pp if score.weighted_pp is not None else original_pp[i] * BP_WEIGHT**i
+        for i, score in enumerate(scores)
+    )
+    hypothetical = original_pp.copy()
+    for item in fixed:
+        if item.fixed_pp > 0:
+            hypothetical[item.index] = item.fixed_pp
+    # Yumu puts fixed scores first before its stable sort, so an exact tie favours the FC.
+    fixed_indices = {item.index for item in fixed if item.fixed_pp > 0}
+    order = sorted(range(len(scores)), key=lambda i: (hypothetical[i], i in fixed_indices), reverse=True)
+    new_rank = {index: rank for rank, index in enumerate(order, start=1)}
+    weighted_gain = _weighted_pp([hypothetical[i] for i in order]) - original_sum
+    current_total = float(info.statistics.pp) if info.statistics else original_sum
 
     entries = []
     for candidate in fixed:
         score = scores[candidate.index]
         old_pp = original_pp[candidate.index]
-        if candidate.fixed_pp <= old_pp + 0.05 or score.beatmap is None:
+        if score.beatmap is None or candidate.fixed_pp <= 0:
             continue
         mods = [mod.acronym.upper() for mod in score.mods]
         entries.append(
@@ -144,6 +187,8 @@ def build_bp_fix_payload(
                 "set_id": score.beatmap.set_id,
                 "stars": candidate.stars or getattr(score.beatmap, "stars", 0),
                 "mods": mods,
+                "speed_changes": get_speed_change_labels(score.mods),
+                "rank": score.rank,
                 "accuracy": score.accuracy,
                 "misses": int(score.statistics.miss or 0),
                 "combo": score.max_combo,
@@ -156,8 +201,9 @@ def build_bp_fix_payload(
                 "cover_data": None,
             }
         )
-    entries.sort(key=lambda item: item["gain"], reverse=True)
-    pages = (len(entries) + MAX_FIX_ENTRIES - 1) // MAX_FIX_ENTRIES
+    entries.sort(key=lambda item: item["new_rank"])
+    entry_count = len(entries)
+    pages = (entry_count + MAX_FIX_ENTRIES - 1) // MAX_FIX_ENTRIES
     if pages and not 1 <= page <= pages:
         raise NetworkError(f"BP Fix 共有 {pages} 页")
     entries = entries[(page - 1) * MAX_FIX_ENTRIES : page * MAX_FIX_ENTRIES]
@@ -171,7 +217,8 @@ def build_bp_fix_payload(
         statistics = {"pp": getattr(statistics, "pp", current_total)}
     return {
         "mode": scores[0].ruleset_id % 4 if scores else 0,
-        "section_title": "BP FIX",
+        "generated_at": datetime.now().strftime("%Y/%m/%d %H:%M:%S"),
+        "score_count": len(scores),
         "user": {
             "id": info.id,
             "name": info.username,
@@ -182,9 +229,9 @@ def build_bp_fix_payload(
             "team": None,
         },
         "current_pp": current_total,
-        "fixed_pp": current_total + max(0.0, weighted_gain),
-        "gain": max(0.0, weighted_gain),
-        "candidate_count": len(fixed),
+        "fixed_pp": current_total + weighted_gain,
+        "gain": weighted_gain,
+        "candidate_count": entry_count,
         "page": page,
         "pages": pages,
         "entries": entries,
@@ -205,9 +252,9 @@ async def draw_bp_fix(
         if play_mode.variant != ModeVariant.STANDARD:
             raise NetworkError("BP Fix 暂不支持私服 RX/AP 模式的专用 PP 算法")
         raise NetworkError(f"{server.label} 暂不支持 BP Fix")
-    info, scores = await asyncio.gather(
+    info, scores = await gather_or_cancel(
         get_user_info_data(uid, mode, source),
-        get_user_scores(uid, mode, "best", source=source, legacy_only=not is_lazer, limit=100),
+        get_user_scores(uid, mode, "best", source=source, legacy_only=not is_lazer, limit=200),
     )
     if not scores:
         raise NetworkError("未查询到 BP 成绩")
@@ -221,21 +268,13 @@ async def draw_bp_fix(
     )
     fixed = [result for result in results if result is not None]
     payload = build_bp_fix_payload(info, scores, fixed, None, page)
-    cover_paths = [map_path / str(entry["set_id"]) / "cover.jpg" for entry in payload["entries"]]
-    cover_tasks = [
-        get_pfm_img(
-            f"https://assets.ppy.sh/beatmaps/{entry['set_id']}/covers/cover.jpg",
-            cover_path,
-        )
-        for entry, cover_path in zip(payload["entries"], cover_paths)
-        if not cover_path.exists()
-    ]
-    _, avatar_data = await asyncio.gather(
-        asyncio.gather(*cover_tasks),
-        _player_avatar_data_uri(info, source),
+    entries = payload["entries"]
+    assets, paths = await gather_or_cancel(
+        score_player_assets(info, source),
+        score_cover_paths([entry["set_id"] for entry in entries]),
     )
-    payload["user"]["avatar_data"] = avatar_data
-    for entry, cover_path in zip(payload["entries"], cover_paths):
-        if cover_path.exists():
-            entry["cover_data"] = thumbnail_data_uri(cover_path, max_width=320, max_height=180)
+    payload["user"].update(assets)
+    covers = await asyncio.gather(*(asyncio.to_thread(score_cover_data, path) for path in paths))
+    for entry, cover in zip(entries, covers):
+        entry["cover_data"] = cover
     return await render_bp_fix_svg(payload)

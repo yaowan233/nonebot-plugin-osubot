@@ -7,8 +7,23 @@ from __future__ import annotations
 from collections.abc import Iterator
 
 from .card_theme import mode_code
-from .player_card import MODES, MUTED, fit_text, fitted_text, frame, headline, masthead, photo, star, text_width
-from .svg_components import image, text
+from .player_card import (
+    MODES,
+    MUTED,
+    fit_text,
+    fitted_text,
+    flag_uri,
+    frame,
+    headline,
+    masthead,
+    mods_row,
+    photo,
+    star,
+    supporter_hearts,
+    text_width,
+    truncate_text,
+)
+from .svg_components import image, number, text
 from .svg_render import escape_text, wrap_text
 
 WIDTH = 1800
@@ -149,6 +164,44 @@ def header(
 {fitted_text(MARGIN + 144, 145, name, 44, 1100, font_kind=SEMIBOLD)}
 {icon}{fitted_text(MARGIN + 144 + (35 if icon else 0), 189, detail, 22, 1100, fill=MUTED)}
 """
+
+
+def player_header(user: dict, mode: str, stamp: str, artwork: str | None, *, external_banner: bool) -> str:
+    stats = user.get("statistics") or {}
+    team = user.get("team") or {}
+    x = MARGIN + 144
+    country = user.get("country") or "--"
+    flag = flag_uri(country)
+    name = truncate_text(user.get("name") or "—", WIDTH - x - 240, 44, font_kind=SEMIBOLD)
+    end = x + text_width(name, 44, font_kind=SEMIBOLD) + 16
+    hearts, heart_width = supporter_hearts(end, 119, user.get("support_level"), 24)
+    country_x = end + (heart_width + 16 if hearts else 0)
+    region_x = country_x + (40 if flag else 0)
+    rank = f"#{number(stats['global_rank'])}" if stats.get("global_rank") else "—"
+    summary = f"全球 {rank}    ·    {number(stats.get('pp'), 1)} pp"
+    team_x = x + text_width(summary, 22) + 24
+    team_uri = team.get("flag_data")
+    team_label_x = team_x + (43 if team_uri else 0)
+    team_name = team.get("short_name") or team.get("name") or ""
+    return f"""
+{banner(artwork, external=external_banner)}
+{masthead(WIDTH, mode, stamp, inset=MARGIN)}
+{avatar(user.get("avatar_data"), name, MARGIN + 58, 154, 116, "bp-avatar")}
+{headline(x, 145, name, 44)}
+{hearts}{image(flag, country_x, 119, 32, 24, contain=True)}
+{text(region_x, 139, country, 20, fill=MUTED)}
+{text(x, 189, summary, 22, fill=MUTED)}
+{image(team_uri, team_x, 168, 34, 24, contain=True)}
+{fitted_text(team_label_x, 189, team_name, 21, WIDTH - MARGIN - team_label_x, fill=MUTED) if team_name else ""}
+"""
+
+
+def score_footer(play: dict, x: float, y: float) -> tuple[str, int]:
+    client = {"stable": "Stable", "lazer": "Lazer"}.get(play.get("score_version"))
+    date = "  ·  ".join(filter(None, (client, play.get("date"))))
+    mod_width = INNER - text_width(date, 12) - 12
+    mods, extra, _ = mods_row(play["mods"], play.get("speed_changes") or {}, x, y, mod_width, 13, ink="#51475b")
+    return mods + text(x + INNER, y, date, 12, anchor="end", fill=DIM), extra
 
 
 def summary(title: str, subtitle: str, facts: list[tuple[str, str]] | tuple[tuple[str, str], ...] = ()) -> str:

@@ -5,6 +5,7 @@ from copy import copy
 import threading
 from datetime import datetime, timedelta, timezone
 from io import BytesIO
+from pathlib import Path
 from typing import Optional, Union
 
 from nonebot.log import logger
@@ -365,6 +366,34 @@ async def _banner(info, source: str) -> str | None:
         return None
 
 
+async def score_cover_paths(set_ids: list[int]) -> list[Path]:
+    paths = [map_path / str(set_id) / "cover.jpg" for set_id in set_ids]
+    missing = {path: set_id for path, set_id in zip(paths, set_ids) if not path.exists()}
+    tasks = [
+        get_pfm_img(f"https://assets.ppy.sh/beatmaps/{sid}/covers/cover.jpg", path) for path, sid in missing.items()
+    ]
+    await _gather_optional_assets(tasks, batch_size=10, label="封面")
+    return paths
+
+
+def score_cover_data(path: Path) -> str | None:
+    try:
+        return thumbnail_data_uri(path, max_width=COVER_SIZE[0], max_height=COVER_SIZE[1])
+    except OSError:
+        return None
+
+
+async def score_player_assets(user, source: str) -> dict:
+    avatar, team, banner = await gather_or_cancel(
+        _player_avatar_data_uri(user, source), _team_icon_data(user), _banner(user, source)
+    )
+    return {
+        "avatar_data": avatar,
+        "banner": banner,
+        "team": ({**user.team.model_dump(), "flag_data": team} if user.team else None),
+    }
+
+
 async def draw_pfm(
     project: str,
     uid: int,
@@ -381,29 +410,17 @@ async def draw_pfm(
 ) -> Union[str, BytesIO]:
     if not score_ls_filtered:
         raise NetworkError("未查询到游玩记录")
-    cover_paths = [map_path / str(score.beatmap.set_id) / "cover.jpg" for score in score_ls_filtered]
-    missing_covers = {
-        path: score.beatmap.set_id for path, score in zip(cover_paths, score_ls_filtered) if not path.exists()
-    }
-    cover_tasks = [
-        get_pfm_img(f"https://assets.ppy.sh/beatmaps/{set_id}/covers/cover.jpg", path)
-        for path, set_id in missing_covers.items()
-    ]
 
     async def player_assets(user):
         if user is None:
             user = await get_user_info_data(uid, mode, source, use_score_cache=True)
-        avatar, team, banner = await gather_or_cancel(
-            _player_avatar_data_uri(user, source), _team_icon_data(user), _banner(user, source)
-        )
-        return user, avatar, team, banner
+        return user, await score_player_assets(user, source)
 
-    player, (calculated_stars, calculated_pp), _ = await gather_or_cancel(
+    (info, assets), (calculated_stars, calculated_pp), cover_paths = await gather_or_cancel(
         player_assets(info),
         _calculated_fields(score_ls_filtered, {"stars", "pp"}, source, for_list=True),
-        _gather_optional_assets(cover_tasks, batch_size=10, label="封面"),
+        score_cover_paths([score.beatmap.set_id for score in score_ls_filtered]),
     )
-    info, avatar_data, team_data, banner = player
 
     first_index = low_bound if project in {"relist", "prlist"} and low_bound else 1
     score_indices = {id(score): index for index, score in enumerate(score_ls, start=first_index)}
@@ -414,10 +431,7 @@ async def draw_pfm(
         speed_changes = get_speed_change_labels(score.mods)
         mods = [mod.acronym for mod in score.mods]
         bp_index = score_indices.get(id(score), fallback_index)
-        try:
-            cover = thumbnail_data_uri(cover_path, max_width=COVER_SIZE[0], max_height=COVER_SIZE[1])
-        except OSError:
-            cover = None
+        cover = score_cover_data(cover_path)
         progress = None
         if project == "relist":
             progress = recent_progress(score, cover_path.with_name(f"{score.beatmap.id}.osu"))
@@ -478,11 +492,9 @@ async def draw_pfm(
         "user": {
             "id": info.id,
             "name": info.username,
-            "avatar_data": avatar_data,
-            "banner": banner,
+            **assets,
             "country": info.country_code,
             "support_level": info.support_level,
-            "team": ({**info.team.model_dump(), "flag_data": team_data} if info.team else None),
             "statistics": info.statistics.model_dump() if info.statistics else {},
         },
         "plays": plays,

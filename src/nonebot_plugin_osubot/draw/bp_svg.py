@@ -4,23 +4,12 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from io import BytesIO
 
 from . import card_page as page
-from .player_card import (
-    MUTED,
-    fit_text,
-    fitted_text,
-    flag_uri,
-    grade,
-    headline,
-    masthead,
-    mods_row,
-    supporter_hearts,
-    text_width,
-    truncate_text,
-)
-from .svg_components import image, number, text
+from .player_card import fit_text, grade, headline, text_width
+from .svg_components import number, text
 from .svg_render import render_svg_jpeg_async
 
 
@@ -31,36 +20,6 @@ def _banner_uri(payload: dict) -> str | None:
     return payload["user"].get("banner") or next(
         (p["cover_data"] for p in payload["plays"] if p.get("cover_data")), None
     )
-
-
-def _header(payload: dict, external_banner: bool) -> str:
-    user = payload["user"]
-    stats = user.get("statistics") or {}
-    team = user.get("team") or {}
-    x = page.MARGIN + 144
-    country = user.get("country") or "--"
-    flag = flag_uri(country)
-    name = truncate_text(user.get("name") or "—", page.WIDTH - x - 240, 44, font_kind=page.SEMIBOLD)
-    end = x + text_width(name, 44, font_kind=page.SEMIBOLD) + 16
-    hearts, heart_width = supporter_hearts(end, 119, user.get("support_level"), 24)
-    country_x = end + (heart_width + 16 if hearts else 0)
-    region_x = country_x + (40 if flag else 0)
-    summary = f"全球 #{number(stats.get('global_rank'))}    ·    {number(stats.get('pp'), 1)} pp"
-    team_x = x + text_width(summary, 22) + 24
-    team_uri = team.get("flag_data")
-    team_label_x = team_x + (43 if team_uri else 0)
-    team_name = team.get("short_name") or team.get("name") or ""
-    return f"""
-{page.banner(_banner_uri(payload), external=external_banner)}
-{masthead(page.WIDTH, payload["mode"], payload["generated_at"], inset=page.MARGIN)}
-{page.avatar(user.get("avatar_data"), name, page.MARGIN + 58, 154, 116, "bp-avatar")}
-{headline(x, 145, name, 44)}
-{hearts}{image(flag, country_x, 119, 32, 24, contain=True)}
-{text(region_x, 139, country, 20, fill=MUTED)}
-{text(x, 189, summary, 22, fill=MUTED)}
-{image(team_uri, team_x, 168, 34, 24, contain=True)}
-{fitted_text(team_label_x, 189, team_name, 21, page.WIDTH - page.MARGIN - team_label_x, fill=MUTED) if team_name else ""}
-"""
 
 
 def _summary(payload: dict) -> str:
@@ -77,7 +36,7 @@ def _summary(payload: dict) -> str:
     return page.summary(payload["section_title"], f"{payload['range_label']}   ·   共 {count} 项", facts)
 
 
-def _result(play: dict, x: int, top: int) -> tuple[str, int]:
+def _result(play: dict, x: float, top: int) -> tuple[str, int]:
     end = x + page.INNER
     pp = number(play["pp"], 2)
     combo = play.get("combo")
@@ -87,10 +46,7 @@ def _result(play: dict, x: int, top: int) -> tuple[str, int]:
     available = acc_x - text_width(accuracy, 17, font_kind=page.SEMIBOLD) - x - 71
     pp_size = fit_text(pp, available, 25, 15, font_kind=page.BOLD)
     pp_end = x + text_width(pp, pp_size, font_kind=page.BOLD)
-    client = {"stable": "Stable", "lazer": "Lazer"}.get(play.get("score_version"))
-    date = "  ·  ".join(filter(None, (client, play["date"])))
-    mod_width = page.INNER - text_width(date, 12) - 12
-    mods, extra, _ = mods_row(play["mods"], play.get("speed_changes") or {}, x, top + 64, mod_width, 13, ink="#51475b")
+    footer, extra = page.score_footer(play, x, top + 64)
     content = "".join(
         (
             f'<path d="M{x} {top}H{end}" stroke="#e8e4eb"/>',
@@ -99,8 +55,7 @@ def _result(play: dict, x: int, top: int) -> tuple[str, int]:
             grade(play["rank"], pp_end + 29, top + 19, 31) if play.get("rank") else "",
             headline(acc_x, top + 35, accuracy, 17, anchor="end", fill=page.INK),
             headline(end, top + 35, number(combo) + "x", 15, anchor="end", fill="#554c5f") if combo is not None else "",
-            mods,
-            text(end, top + 64, date, 12, anchor="end", fill=page.DIM),
+            footer,
         )
     )
     return content, top + 81 + extra
@@ -122,36 +77,59 @@ def _progress(play: dict, x: float, top: int) -> str:
 </g>"""
 
 
-def _row(plays: list[dict], row: list[tuple[int, float]], top: int) -> tuple[str, int]:
+def _row(
+    plays: list[dict],
+    row: list[tuple[int, float]],
+    top: int,
+    result: Callable[[dict, float, int], tuple[str, int]],
+) -> tuple[str, int]:
     # Keep the result baselines aligned even when a caption or the Mods wrap.
     labels = [page.caption(plays[i], x + page.PADDING, top) for i, x in row]
     divider = max(y for _, y in labels) + 13
-    scores = [_result(plays[i], x + page.PADDING, divider) for i, x in row]
+    scores = [result(plays[i], x + page.PADDING, divider) for i, x in row]
     bottom = max(y for _, y in scores)
     parts = []
-    for i, (index, x) in enumerate(row):
+    for (index, x), (label, _), (score, _) in zip(row, labels, scores):
         play = plays[index]
-        rank = f"#{play['index']}"
+        if "new_rank" in play:
+            role, position = "bp-fix-entry", play["new_rank"]
+            rank = f"#{position}" if play["old_rank"] == position else f"#{play['old_rank']} → #{position}"
+        else:
+            role, position = "beatmap-card", play["index"]
+            rank = f"#{position}"
         parts.append(f"""
-<g data-role="beatmap-card" data-index="{int(play["index"])}">
+<g data-role="{role}" data-index="{int(position)}">
 {page.panel(x, top, page.CARD_WIDTH, bottom - top)}
 {page.cover_card(play.get("cover_data"), play.get("stars"), rank, index, x, top)}
 {_progress(play, x, top)}
-{labels[i][0]}{scores[i][0]}
+{label}{score}
 </g>""")
     return "".join(parts), bottom
 
 
-def build_bp_svg(payload: dict, *, external_banner: bool = False) -> tuple[str, int]:
-    plays = payload["plays"]
+def score_page(
+    plays: list[dict],
+    header: str,
+    summary: str,
+    result: Callable[[dict, float, int], tuple[str, int]],
+    *,
+    external_banner: bool,
+) -> tuple[str, int]:
     y = page.CONTENT_TOP
-    body = [_header(payload, external_banner), _summary(payload)]
+    body = [header, summary]
     for row in page.rows(plays):
-        content, bottom = _row(plays, row, y)
+        content, bottom = _row(plays, row, y, result)
         body.append(content)
         y = bottom + page.GAP
     height = y + page.MARGIN - page.GAP
     return page.compose(height, "".join(body), external_banner=external_banner), height
+
+
+def build_bp_svg(payload: dict, *, external_banner: bool = False) -> tuple[str, int]:
+    header = page.player_header(
+        payload["user"], payload["mode"], payload["generated_at"], _banner_uri(payload), external_banner=external_banner
+    )
+    return score_page(payload["plays"], header, _summary(payload), _result, external_banner=external_banner)
 
 
 async def render_bp_svg(payload: dict) -> BytesIO:

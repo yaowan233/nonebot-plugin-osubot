@@ -84,6 +84,7 @@ class NewScore(Base):
     passed: bool
     playlist_item_id: Optional[int] = None
     pp: Optional[float] = None
+    weight: Optional[dict] = None
     preserve: bool
     rank: str
     ranked: bool
@@ -176,6 +177,8 @@ class UnifiedScore(Base):
     beatmap: Optional[UnifiedBeatmap] = None
     passed: bool
     pp: Optional[float] = None
+    weighted_pp: Optional[float] = None
+    is_perfect_combo: Optional[bool] = None
     # g0v0 的 score.beatmapset 是精简对象，统一用 Compact 类型承载。
     beatmapset: Optional[BeatmapsetCompact] = None
     score_version: Optional[Literal["stable", "lazer"]] = None

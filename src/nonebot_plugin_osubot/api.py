@@ -451,6 +451,8 @@ async def fetch_score_batch(
             legacy_total_score=i.legacy_total_score,
             passed=i.passed,
             pp=i.pp,
+            weighted_pp=(i.weight or {}).get("pp"),
+            is_perfect_combo=i.is_perfect_combo,
             score_version=get_score_version(i.legacy_score_id),
             beatmap=build_unified_beatmap(i),
             beatmapset=i.beatmapset,
