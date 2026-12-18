@@ -1,23 +1,21 @@
 import math
 
-from nonebot import on_command
 from nonebot.typing import T_State
 from nonebot.internal.adapter import Event
 from nonebot_plugin_alconna import UniMessage
 
+from .registration import osu_command
 from ..api import osu_api
 from .utils import split_msg
 from ..exceptions import NetworkError
 from ..utils import NGM, normalize_map_mode
-from .map_context import get_last_map_id, remember_map_and_set
+from .map_context import resolve_map_id, remember_map_and_set
 from ..draw.osu_preview import render_preview, draw_osu_preview, draw_full_osu_preview
 
 video_preview_commands = {"视频预览", "完整视频", "vpreview", "vp"}
-generate_preview = on_command(
+generate_preview = osu_command(
     "预览",
     aliases={"preview", "完整预览", *video_preview_commands},
-    priority=11,
-    block=True,
 )
 
 
@@ -37,19 +35,22 @@ def format_estimated_time(seconds: float) -> str:
 
 @generate_preview.handle(parameterless=[split_msg()])
 async def _(event: Event, state: T_State):
-    osu_id = state["target"] or get_last_map_id(event)
+    if "error" in state:
+        await UniMessage.text(state["error"]).finish(reply_to=True)
+    osu_id = state["target"] or await resolve_map_id(event)
     if not osu_id or not osu_id.isdigit():
         await UniMessage.text("请输入正确的地图mapID，或先查询一张谱面").finish(reply_to=True)
     try:
         data = await osu_api("map", map_id=int(osu_id))
     except NetworkError as e:
         await UniMessage.text(f"查找map_id:{osu_id} 信息时 {str(e)}").finish(reply_to=True)
-    remember_map_and_set(event, osu_id, data["beatmapset_id"])
     if not (0 <= int(state["mode"]) <= 3):
         await UniMessage.text("模式应为0-3！\n0: std\n1:taiko\n2:ctb\n3: mania").finish()
+    if state["target"]:
+        remember_map_and_set(event, osu_id, data["beatmapset_id"])
     state["mode"] = normalize_map_mode(state["mode"], int(data["mode_int"]))
 
-    command = state["_prefix"]["command"][0]
+    command = state["command_name"]
     is_video_command = command in video_preview_commands
     want_gif = is_gif_preview(state)
     is_full_video = is_video_command or (command == "完整预览" and want_gif)

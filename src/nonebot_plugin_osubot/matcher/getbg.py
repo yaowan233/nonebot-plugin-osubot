@@ -1,30 +1,37 @@
-from nonebot import on_command
-from nonebot.params import CommandArg
-from nonebot.internal.adapter import Event, Message
+import re
+from io import BytesIO
+
+from nonebot.internal.adapter import Event
 from nonebot_plugin_alconna import UniMessage
 
-from .map_context import get_last_map_id, remember_map
+from .registration import CommandArgs, osu_command
+from .map_context import resolve_map_id, remember_map
 from ..utils import extract_beatmap_id
 from ..info import get_bg
 from ..exceptions import NetworkError
 
-getbg = on_command("getbg", aliases={"bg"}, priority=11, block=True)
+getbg = osu_command("getbg", aliases={"gb", "bg"})
 
 
 @getbg.handle()
-async def _get_bg(event: Event, bg: Message = CommandArg()):
-    raw_map_id = bg.extract_plain_text().strip()
-    explicit_map_id = extract_beatmap_id(raw_map_id) or raw_map_id
-    bg = explicit_map_id or get_last_map_id(event)
-    if not bg:
+async def _get_bg(event: Event, bg: CommandArgs):
+    raw = bg.extract_plain_text().strip()
+    targets = re.split(r"[\s,，、]+", raw) if raw else [await resolve_map_id(event)]
+    if not targets[0]:
         await UniMessage.text("请输入需要提取BG的地图ID，或先查询一张谱面").finish(reply_to=True)
-    try:
-        img = await get_bg(bg)
-    except NetworkError as e:
-        await UniMessage.text(f"获取图片时 {str(e)}").finish(reply_to=True)
-    remember_map(event, bg)
-    from io import BytesIO
-
-    byt = BytesIO()
-    img.convert("RGB").save(byt, "jpeg")
-    await UniMessage.image(raw=byt).finish(reply_to=True)
+    ids = list(dict.fromkeys(extract_beatmap_id(item) or item for item in targets))
+    if not all(value.isdecimal() and int(value) > 0 for value in ids):
+        await UniMessage.text("请提供有效的谱面编号或链接，用空格分隔").finish(reply_to=True)
+    message = UniMessage()
+    for bid in ids:
+        try:
+            image = await get_bg(bid)
+        except NetworkError as error:
+            message += UniMessage.text(f"获取图片时 {error}" if len(ids) == 1 else f"谱面 {bid}：{error}\n")
+            continue
+        buf = BytesIO()
+        image.convert("RGB").save(buf, "jpeg")
+        message += UniMessage.image(raw=buf)
+        if raw:
+            remember_map(event, bid)
+    await message.finish(reply_to=True)

@@ -9,19 +9,19 @@ license = {text = "AGPL-3.0"}
 dependencies = [
     "nonebot2>=2.3.0",
     "pydantic>=1.10.0,<3.0.0,!=2.5.0,!=2.5.1",
-    "nonebot-plugin-alconna>=0.46.4",
+    "nonebot-plugin-alconna>=0.62.1",
     "nonebot-plugin-session~=0.3",
     "pillow>=9.2.0",
     "expiringdict>=1.2.2",
     "nonebot-plugin-apscheduler>=0.4.0",
     "nonebot-plugin-orm>=0.5.0",
-    "httpx>=0.23.3",
+    "httpx[http2]>=0.23.3",
     "typing_extensions>=4.11.0",
     "matplotlib>=3.7.1",
     "nonebot-plugin-htmlrender[playwright]>=0.8.0,<0.9",
     "nonebot-plugin-waiter>=0.6.1",
     "osu-tools-py>=0.1.7",
-    "osu-beatmap-preview-py>=0.1.15,<0.2.0",
+    "osu-beatmap-preview-py>=0.1.16,<0.2.0",
     "rhythmgame-tools>=2.0.0",
     "nonebot-plugin-uninfo>=0.11.1",
     "resvg-py>=0.4.0",
@@ -38,12 +38,6 @@ classifiers = [
 [project.urls]
 Homepage = "https://github.com/yaowan233/nonebot-plugin-osubot"
 Repository = "https://github.com/yaowan233/nonebot-plugin-osubot"
-
-[tool.uv]
-override-dependencies = [
-    "numpy>=1.26.1,<2.0.0; python_version<'3.13'",
-    "numpy>=2.1.0; python_version>='3.13'",
-]
 
 [build-system]
 requires = ["uv_build>=0.9.2,<0.14.0"]

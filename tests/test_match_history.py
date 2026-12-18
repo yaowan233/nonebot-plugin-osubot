@@ -208,7 +208,6 @@ async def test_draw_match_history_keeps_return_data_contract(after_nonebot_init,
     monkeypatch.setattr(match_history, "api_info", AsyncMock(return_value=_traditional_match()))
     draw_card = AsyncMock(return_value=b"image")
     monkeypatch.setattr(match_history, "draw_match_card", draw_card)
-    monkeypatch.setattr(match_history, "compress_jpeg", lambda image: image)
     monkeypatch.setattr(match_history, "_chunk_games", lambda games: [games, games])
 
     image, data = await match_history.draw_match_history("1", query_type="match", return_data=True)
@@ -217,3 +216,17 @@ async def test_draw_match_history_keeps_return_data_contract(after_nonebot_init,
     assert data["match_id"] == "1"
     assert data["games"][0]["winner"] == "red"
     draw_card.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_match_pages_keep_the_native_jpeg_and_page_order(after_nonebot_init, monkeypatch):
+    from nonebot_plugin_osubot.draw import match_history
+
+    monkeypatch.setattr(match_history, "api_info", AsyncMock(return_value=_traditional_match()))
+    monkeypatch.setattr(match_history, "_chunk_games", lambda games: [games, games])
+    draw_card = AsyncMock(side_effect=[b"page1", b"page2"])
+    monkeypatch.setattr(match_history, "draw_match_card", draw_card)
+
+    assert await match_history.draw_match_history("1") == [b"page1", b"page2"]
+    assert [c.args[0]["page_index"] for c in draw_card.await_args_list] == [1, 2]
+    assert all(c.args[0]["page_count"] == 2 for c in draw_card.await_args_list)

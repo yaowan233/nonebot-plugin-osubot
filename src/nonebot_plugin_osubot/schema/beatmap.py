@@ -36,7 +36,11 @@ class BeatmapsetCompact(Base):
     converts: Optional[str] = None
     description: Optional[str] = None
     has_favourited: Optional[bool] = None
-    language: Optional[str] = None
+    language: str | dict | None = None
+    genre_id: Optional[int] = None
+    language_id: Optional[int] = None
+    aliases: list[str] | None = None
+    tags: Optional[str] = None
     user: Optional[User] = None
     total_length: Optional[int] = None
 
@@ -46,7 +50,6 @@ class Beatmapset(BeatmapsetCompact):
     can_be_hyped: Optional[bool] = None
     ranked: Optional[int] = None
     ranked_date: Optional[str] = None
-    tags: Optional[str] = None
 
 
 class BeatmapCompact(Base):
@@ -57,6 +60,7 @@ class BeatmapCompact(Base):
     缺失值由上游 draw 层通过 /beatmaps/{id} 完整谱面兜底。
     """
 
+    owners: Optional[list[Gds]] = None
     beatmapset_id: Optional[int] = None
     difficulty_rating: Optional[float] = None
     id: int
@@ -106,7 +110,6 @@ class Beatmap(BeatmapCompact):
     playcount: int
     ranked: int
     url: str
-    owners: Optional[list[Gds]] = None
 
 
 class BackgroundsAttributes(Base):

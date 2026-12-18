@@ -1,14 +1,14 @@
-from nonebot import on_command
 from nonebot.typing import T_State
 from nonebot.internal.adapter import Event
 from nonebot_plugin_alconna import UniMessage
 
+from .registration import osu_command
 from .utils import split_msg
-from .map_context import get_last_map_id, get_last_set_id
+from .map_context import resolve_map_context, remember_map, remember_set
 from ..api import get_beatmapset_preview_audio, get_preview_audio, osu_api
 from ..exceptions import NetworkError
 
-audio_preview = on_command("au", priority=11, block=True)
+audio_preview = osu_command("au", aliases={"a", "audio", "song"})
 
 
 async def _bid_to_sid(bid: int) -> int | None:
@@ -21,7 +21,7 @@ async def _bid_to_sid(bid: int) -> int | None:
     return int(sid) if sid else None
 
 
-async def _fetch_voice(raw_id: int) -> bytes | None:
+async def _fetch_voice(raw_id: int) -> tuple[bytes | None, int | None]:
     """
     优先将 raw_id 视为 bid，按具体谱面拉取音频；
     若该 bid 的音频不可用，则退回到其谱面集默认音频；
@@ -30,14 +30,14 @@ async def _fetch_voice(raw_id: int) -> bytes | None:
     sid = await _bid_to_sid(raw_id)
     if sid is not None:
         voice = await get_preview_audio(raw_id)
-        if voice:
-            return voice
-        return await get_beatmapset_preview_audio(sid)
-    return await get_beatmapset_preview_audio(raw_id)
+        return voice or await get_beatmapset_preview_audio(sid), sid
+    return await get_beatmapset_preview_audio(raw_id), None
 
 
 @audio_preview.handle(parameterless=[split_msg()])
 async def _audio(event: Event, state: T_State):
+    if "error" in state:
+        await UniMessage.text(state["error"]).finish(reply_to=True)
     raw = state.get("target")
     try:
         explicit_id = int(raw) if raw else None
@@ -47,17 +47,24 @@ async def _audio(event: Event, state: T_State):
 
     voice: bytes | None = None
     try:
-        if explicit_id:
-            voice = await _fetch_voice(explicit_id)
+        if state.get("set_id"):
+            voice = await get_beatmapset_preview_audio(int(state["set_id"]))
+            if voice:
+                remember_set(event, state["set_id"])
+        elif explicit_id is not None:
+            voice, sid = await _fetch_voice(explicit_id)
+            if voice:
+                if sid is None:
+                    remember_set(event, explicit_id)
+                else:
+                    remember_map(event, explicit_id, sid)
         else:
             # 未带 ID 时复用上下文：优先上一次 map 的 bid，其次上一次 bmap 的 sid
-            last_map = get_last_map_id(event)
-            if last_map:
-                voice = await _fetch_voice(last_map)
-            if not voice:
-                last_set = await get_last_set_id(event)
-                if last_set:
-                    voice = await get_beatmapset_preview_audio(last_set)
+            context = await resolve_map_context(event)
+            if context.map_id:
+                voice = await get_preview_audio(int(context.map_id))
+            if not voice and (last_set := await context.resolve_set_id()):
+                voice = await get_beatmapset_preview_audio(int(last_set))
     except NetworkError as e:
         await UniMessage.text(f"谱面试听失败：{str(e)}").finish(reply_to=True)
         return

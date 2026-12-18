@@ -2,18 +2,19 @@ import re
 import math
 from dataclasses import dataclass
 
-from nonebot import on_command
-from nonebot.params import CommandArg
 from nonebot.exception import ActionFailed
 from httpx import HTTPError
-from nonebot.internal.adapter import Bot, Event, Message
+from nonebot.internal.adapter import Bot, Event
 from nonebot_plugin_orm import get_session
 from nonebot_plugin_alconna import UniMessage
 
+from .registration import CommandArgs, osu_command
+from .map_context import resolve_map_id
 from ..api import get_server
+from ..utils import parse_score_link
 from ..bindings import find_binding
-from ..draw.replay import replay_summary, render_replay_with_core
-from ..draw.core_preview import CorePreviewError, read_core_output
+from ..draw.replay import render_replay_with_core
+from ..draw.core_preview import CorePreviewError
 from ..replay_uploads import (
     UPLOAD_LIMITS,
     get_replay_upload,
@@ -24,7 +25,7 @@ from ..replay_uploads import (
 )
 from .replay_upload import replay_result_message, upload_options
 
-replay_analysis = on_command("回放分析", aliases={"回放", "replay", "ra"}, priority=11, block=True)
+replay_analysis = osu_command("回放分析", aliases={"回放", "replay", "ra"})
 
 
 @dataclass(slots=True)
@@ -39,9 +40,20 @@ class ReplayQuery:
     score_select: str | None = None
     include_fails: bool = False
 
+    @property
+    def needs_map(self) -> bool:
+        return self.score_select == "best" and self.bid is None and self.score_id is None
 
-def parse_replay_query(text: str) -> ReplayQuery:
+
+def parse_replay_query(text: str, *, default_bid: str | None = None) -> ReplayQuery:
     """A lone ID is a score; a player plus map ID selects that map's best."""
+    query = _parse_replay_args(text)
+    if query.needs_map:
+        query.bid = default_bid
+    return validate_replay_query(query)
+
+
+def _parse_replay_args(text: str) -> ReplayQuery:
     query = ReplayQuery()
     text = text.strip().replace("：", ":").replace("＝", "=")
     values: dict[str, str] = {}
@@ -77,12 +89,8 @@ def parse_replay_query(text: str) -> ReplayQuery:
         query.mode = get_server("osu").parse_mode(values["mode"]).key
     query.user = values.get("user")
     query.bid = values.get("bid")
-    # Legacy /scores/<mode>/<id> IDs differ from the current unified IDs.
-    score_link = re.fullmatch(r"https?://osu\.ppy\.sh/scores/(\d+)/?(?:\?[^\s]*)?", text)
-    if score_link:
-        query.score_id = score_link[1]
-    elif "osu.ppy.sh/scores/" in text:
-        raise ValueError("请使用新版成绩链接 https://osu.ppy.sh/scores/<成绩ID>")
+    if score_id := parse_score_link(text):
+        query.score_id = score_id
     elif text.isdecimal() and query.user is None and query.bid is None:
         query.score_id = text
     elif text:
@@ -101,7 +109,7 @@ def parse_replay_query(text: str) -> ReplayQuery:
             query.duration = float(values["duration"])
         except ValueError as error:
             raise ValueError("duration 应为 0 到 30 之间的秒数") from error
-    return validate_replay_query(query)
+    return query
 
 
 def validate_replay_query(query: ReplayQuery) -> ReplayQuery:
@@ -143,7 +151,7 @@ def validate_replay_query(query: ReplayQuery) -> ReplayQuery:
 
 
 @replay_analysis.handle()
-async def _replay_upload_command(bot: Bot, event: Event, arg: Message = CommandArg()):
+async def _replay_upload_command(bot: Bot, event: Event, arg: CommandArgs):
     text = arg.extract_plain_text().strip()
     local = re.match(r"^(上传|本地|文件)(?:\s+|$)", text)
     files = [item for item in await replay_attachments(bot, event) if item.suffix in UPLOAD_LIMITS]
@@ -177,13 +185,17 @@ async def _handle_local_replay(bot, event, files, local, options):
         ).finish(reply_to=True)
     await UniMessage.text("正在分析上传的回放，请稍候…").send(reply_to=True)
     preview = await analyse_replay_upload(bot, event, options)
-    await replay_result_message(preview).finish(reply_to=True)
+    await replay_result_message(preview, event).finish(reply_to=True)
 
 
 @replay_analysis.handle()
-async def _replay(event: Event, arg: Message = CommandArg()):
+async def _replay(event: Event, arg: CommandArgs):
     try:
-        query = parse_replay_query(arg.extract_plain_text())
+        query = _parse_replay_args(arg.extract_plain_text())
+        implicit = query.needs_map
+        if implicit:
+            query.bid = await resolve_map_id(event)
+        validate_replay_query(query)
         if query.score_id is None:
             if query.user is None:
                 binding = await find_binding("osu", str(event.get_user_id()), session_factory=get_session)
@@ -205,12 +217,7 @@ async def _replay(event: Event, arg: Message = CommandArg()):
             times=query.times,
             duration=query.duration,
         )
-        raw = read_core_output(preview.path)
+        message = replay_result_message(preview, event, query.bid, remember=not implicit)
     except (ValueError, CorePreviewError) as error:
         await UniMessage.text(f"{error}\n发送 /oh 回放 查看用法。目标成绩需有可访问的回放。").finish(reply_to=True)
-    message = UniMessage.text(replay_summary(preview) + "\n")
-    if preview.path.suffix.lower() == ".mp4":
-        message += UniMessage.video(raw=raw, name=preview.path.name)
-    else:
-        message += UniMessage.image(raw=raw)
     await message.finish(reply_to=True)

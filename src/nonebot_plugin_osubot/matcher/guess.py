@@ -8,16 +8,15 @@ from difflib import SequenceMatcher
 
 from nonebot.log import logger
 from nonebot.params import T_State
-from nonebot.matcher import Matcher
 from expiringdict import ExpiringDict
-from nonebot import on_command, on_message
 from nonebot.internal.rule import Rule, Event
-from nonebot_plugin_alconna import At, UniMsg, UniMessage
+from nonebot_plugin_alconna import AlconnaMatcher, At, UniMsg, UniMessage
 from nonebot_plugin_session import SessionId, SessionIdType
 
 from nonebot_plugin_orm import get_session
 from sqlalchemy import select
 
+from .registration import osu_command, osu_event
 from ..schema.score import UnifiedScore
 from ..utils import NGM
 from ..info import get_bg
@@ -97,8 +96,8 @@ chart_hint_dic = game_manager.hint_templates[GameType.CHART]
 group_hint = game_manager.group_hints[GameType.AUDIO]
 pic_group_hint = game_manager.group_hints[GameType.PIC]
 chart_group_hint = game_manager.group_hints[GameType.CHART]
-guess_audio = on_command("音频猜歌", priority=11, block=True)
-guess_chart = on_command("谱面猜歌", aliases={"GIF猜歌", "gif猜歌", "动图猜歌"}, priority=11, block=True)
+guess_audio = osu_command("音频猜歌")
+guess_chart = osu_command("谱面猜歌", aliases={"GIF猜歌", "gif猜歌", "动图猜歌"})
 guess_song_cache = ExpiringDict(1000, 60 * 60 * 24)
 data_path = Path() / "data" / "osu"
 pcm_path = data_path / "out.pcm"
@@ -181,7 +180,7 @@ async def select_score_from_user(state: T_State, msg: UniMsg, session_id: str):
 @guess_audio.handle(parameterless=[split_msg()])
 async def _(
     state: T_State,
-    matcher: Matcher,
+    matcher: AlconnaMatcher,
     msg: UniMsg,
     session_id: str = SessionId(SessionIdType.GROUP),
 ):
@@ -222,7 +221,7 @@ async def _(
     await UniMessage.audio(raw=audio.read()).finish()
 
 
-async def stop_game_generic(matcher: Matcher, game_type: str, cid: str):
+async def stop_game_generic(matcher: AlconnaMatcher, game_type: str, cid: str):
     game_manager.pop_timer(game_type, cid)
     game = game_manager.pop_game(game_type, cid)
     if game:
@@ -233,19 +232,19 @@ async def stop_game_generic(matcher: Matcher, game_type: str, cid: str):
         await matcher.send(msg)
 
 
-async def stop_game(matcher: Matcher, cid: str):
+async def stop_game(matcher: AlconnaMatcher, cid: str):
     await stop_game_generic(matcher, GameType.AUDIO, cid)
 
 
-async def pic_stop_game(matcher: Matcher, cid: str):
+async def pic_stop_game(matcher: AlconnaMatcher, cid: str):
     await stop_game_generic(matcher, GameType.PIC, cid)
 
 
-async def chart_stop_game(matcher: Matcher, cid: str):
+async def chart_stop_game(matcher: AlconnaMatcher, cid: str):
     await stop_game_generic(matcher, GameType.CHART, cid)
 
 
-def set_timeout_generic(matcher: Matcher, game_type: str, stop_func, cid: str, timeout: float = 300):
+def set_timeout_generic(matcher: AlconnaMatcher, game_type: str, stop_func, cid: str, timeout: float = 300):
     timer = game_manager.get_timer(game_type, cid)
     if timer:
         timer.cancel()
@@ -254,15 +253,15 @@ def set_timeout_generic(matcher: Matcher, game_type: str, stop_func, cid: str, t
     game_manager.set_timer(game_type, cid, timer)
 
 
-def set_timeout(matcher: Matcher, cid: str, timeout: float = 300):
+def set_timeout(matcher: AlconnaMatcher, cid: str, timeout: float = 300):
     set_timeout_generic(matcher, GameType.AUDIO, stop_game, cid, timeout)
 
 
-def pic_set_timeout(matcher: Matcher, cid: str, timeout: float = 300):
+def pic_set_timeout(matcher: AlconnaMatcher, cid: str, timeout: float = 300):
     set_timeout_generic(matcher, GameType.PIC, pic_stop_game, cid, timeout)
 
 
-def chart_set_timeout(matcher: Matcher, cid: str, timeout: float = 300):
+def chart_set_timeout(matcher: AlconnaMatcher, cid: str, timeout: float = 300):
     set_timeout_generic(matcher, GameType.CHART, chart_stop_game, cid, timeout)
 
 
@@ -305,9 +304,9 @@ def create_word_matcher_handler(game_type: str, games_dict: dict):
     return handler
 
 
-word_matcher = on_message(Rule(game_running), priority=12)
-pic_word_matcher = on_message(Rule(pic_game_running), priority=12)
-chart_word_matcher = on_message(Rule(chart_game_running), priority=12)
+word_matcher = osu_event("word_matcher", "message", Rule(game_running))
+pic_word_matcher = osu_event("pic_word_matcher", "message", Rule(pic_game_running))
+chart_word_matcher = osu_event("chart_word_matcher", "message", Rule(chart_game_running))
 
 
 @word_matcher.handle()
@@ -363,7 +362,7 @@ async def handle_hint_generic(game_type: str, games_dict: dict, session_id: str,
         await UniMessage.audio(raw=audio.read()).finish()
 
 
-hint = on_command("音频提示", priority=11, block=True, rule=Rule(game_running))
+hint = osu_command("音频提示", takes_args=False, rule=Rule(game_running))
 
 
 @hint.handle()
@@ -371,7 +370,7 @@ async def _(session_id: str = SessionId(SessionIdType.GROUP)):
     await handle_hint_generic(GameType.AUDIO, games, session_id, hint)
 
 
-pic_hint = on_command("图片提示", priority=11, block=True, rule=Rule(pic_game_running))
+pic_hint = osu_command("图片提示", takes_args=False, rule=Rule(pic_game_running))
 
 
 @pic_hint.handle()
@@ -379,7 +378,7 @@ async def _(session_id: str = SessionId(SessionIdType.GROUP)):
     await handle_hint_generic(GameType.PIC, pic_games, session_id, pic_hint)
 
 
-chart_hint = on_command("谱面提示", priority=11, block=True, rule=Rule(chart_game_running))
+chart_hint = osu_command("谱面提示", takes_args=False, rule=Rule(chart_game_running))
 
 
 @chart_hint.handle()
@@ -387,13 +386,13 @@ async def _(session_id: str = SessionId(SessionIdType.GROUP)):
     await handle_hint_generic(GameType.CHART, chart_games, session_id, chart_hint)
 
 
-guess_pic = on_command("图片猜歌", priority=11, block=True)
+guess_pic = osu_command("图片猜歌")
 
 
 @guess_pic.handle(parameterless=[split_msg()])
 async def _(
     state: T_State,
-    matcher: Matcher,
+    matcher: AlconnaMatcher,
     msg: UniMsg,
     session_id: str = SessionId(SessionIdType.GROUP),
 ):
@@ -445,14 +444,14 @@ async def _(
 @guess_chart.handle(parameterless=[split_msg()])
 async def _(
     state: T_State,
-    matcher: Matcher,
+    matcher: AlconnaMatcher,
     msg: UniMsg,
     session_id: str = SessionId(SessionIdType.GROUP),
 ):
     if chart_games.get(session_id):
         await matcher.finish("现在还有进行中的猜歌呢，请等待当前猜歌结束")
 
-    command = state.get("_prefix", {}).get("command", [""])[0]
+    command = state["command_name"]
     want_gif = command.lower() == "gif猜歌" or command == "动图猜歌"
     want_gif = want_gif or "GIF" in "".join(state.get("mods", [])).upper()
     if "error" in state:

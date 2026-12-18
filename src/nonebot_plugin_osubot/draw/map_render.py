@@ -18,6 +18,7 @@ from .browser import persistent_page, wait_for_page_assets
 ASSET_PATH = Path(__file__).parent / "template_assets"
 BACKGROUND_SIZE = (1400, 900)
 _background_locks: dict[Path, asyncio.Lock] = {}
+_COVER_DELAY = 1.5
 
 
 def duration_text(seconds: float) -> str:
@@ -49,13 +50,19 @@ async def remote_image_data_uri(url: str) -> str:
     return await asyncio.to_thread(_source_to_jpeg_data_uri, source)
 
 
-async def cached_avatar_data_uri(user_id: int) -> str:
+async def cached_avatar_data_uri(user_id: int) -> str | None:
     """Cache mapper avatars independently from the page renderer."""
     cache_path = user_cache_path / str(user_id) / "mapper_avatar.jpg"
     cache_path.parent.mkdir(parents=True, exist_ok=True)
     if cache_path.exists():
         return file_data_uri(cache_path, "image/jpeg")
-    result = await remote_image_data_uri(f"https://a.ppy.sh/{user_id}")
+    score_avatar = cache_path.with_suffix(".png")
+    if score_avatar.exists():
+        return file_data_uri(score_avatar, "image/png")
+    try:
+        result = await asyncio.wait_for(remote_image_data_uri(f"https://a.ppy.sh/{user_id}"), timeout=4)
+    except Exception:
+        return None
     try:
         _header, encoded = result.split(",", 1)
         temporary = cache_path.with_suffix(".tmp")
@@ -95,7 +102,32 @@ def _save_background_cache(image: Image.Image, cache_path: Path) -> None:
         temporary.unlink(missing_ok=True)
 
 
-async def beatmap_background_data_uri(map_id: int, set_id: int, fallback_url: str) -> str:
+async def card_background(map_id: int, set_id: int, fallback_url: str, prefetch=None) -> Image.Image | str:
+    """Prefer the full image. A slow mirror can race the official cover for this card only."""
+    original = asyncio.create_task(get_bg(map_id, set_id, prefetch))
+    tasks = [original]
+    try:
+        done, _ = await asyncio.wait(tasks, timeout=_COVER_DELAY)
+        if done and original.exception() is None:
+            return original.result()
+
+        cover = asyncio.create_task(asyncio.wait_for(remote_image_data_uri(fallback_url), timeout=3))
+        tasks.append(cover)
+        done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        if original in done and original.exception() is None:
+            return original.result()
+        if cover in done and cover.exception() is None:
+            return cover.result()
+        # A failed fallback must not cancel a healthy original, or vice versa.
+        return await (cover if original in done else original)
+    finally:
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+
+async def beatmap_background_data_uri(map_id: int, set_id: int, fallback_url: str, prefetch=None) -> str:
     set_path = map_path / str(set_id)
     cache_path = set_path / f"{map_id}.render-background.jpg"
     osu_path = set_path / f"{map_id}.osu"
@@ -106,22 +138,14 @@ async def beatmap_background_data_uri(map_id: int, set_id: int, fallback_url: st
         if _background_cache_current(cache_path, osu_path):
             return file_data_uri(cache_path, "image/jpeg")
         set_path.mkdir(parents=True, exist_ok=True)
+        image = await card_background(map_id, set_id, fallback_url, prefetch)
+        if isinstance(image, str):
+            # A cropped CDN cover must never replace the original in the map cache.
+            return image
         try:
-            image = await get_bg(map_id, set_id)
-            try:
-                await asyncio.to_thread(_save_background_cache, image, cache_path)
-            finally:
-                image.close()
-        except Exception:
-            result = await remote_image_data_uri(fallback_url)
-            if not result.startswith("data:"):
-                return result
-            temporary = cache_path.with_name(f".{cache_path.name}.{id(asyncio.current_task())}.tmp")
-            try:
-                temporary.write_bytes(base64.b64decode(result.split(",", 1)[1]))
-                temporary.replace(cache_path)
-            finally:
-                temporary.unlink(missing_ok=True)
+            await asyncio.to_thread(_save_background_cache, image, cache_path)
+        finally:
+            image.close()
         return file_data_uri(cache_path, "image/jpeg")
 
 

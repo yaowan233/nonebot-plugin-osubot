@@ -42,3 +42,14 @@ def test_score_templates_include_speed_change_markers():
         encoding="utf-8"
     )
     assert "bp-speed-change" in (template_root / "info_templates" / "index.html").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(("speed", "labels"), [(1.5, {}), (1.3, {"NC": "1.30×"})])
+def test_explicit_nc_rate_overrides_redundant_dt_in_all_views(speed, labels):
+    from nonebot_plugin_osubot.mods import clock_rate, get_speed_change_labels
+    from nonebot_plugin_osubot.schema.score import Mod
+
+    mods = [Mod(acronym="DT", settings={"speed_change": 1.2}), Mod(acronym="NC", settings={"speed_change": speed})]
+    assert clock_rate(mods) == speed
+    assert get_speed_change_labels(mods) == labels
+    assert mods[0].settings["speed_change"] == 1.2

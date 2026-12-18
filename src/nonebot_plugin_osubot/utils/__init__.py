@@ -31,6 +31,16 @@ BEATMAP_URL_PATTERN = re.compile(r"(?:https?://)?osu\.ppy\.sh/(?:b|beatmaps)/(\d
 USER_URL_PATTERN = re.compile(r"(?:https?://)?osu\.ppy\.sh/(?:u|users)/(\d+)")
 
 
+def parse_score_link(text: str) -> str | None:
+    """A legacy /scores/<mode>/<id> number must never be queried as a unified ID."""
+    if "osu.ppy.sh/scores/" not in text:
+        return None
+    match = re.fullmatch(r"(?:https?://)?osu\.ppy\.sh/scores/(\d{1,19})/?(?:\?\S*)?", text)
+    if not match or not int(match[1]):
+        raise ValueError("请使用新版成绩链接 https://osu.ppy.sh/scores/<成绩ID>")
+    return match[1]
+
+
 def extract_beatmap_id(value: str) -> str | None:
     if match := BEATMAPSET_URL_PATTERN.search(value):
         return match.group(2)
