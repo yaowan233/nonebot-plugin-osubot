@@ -9,7 +9,7 @@ from ..api import osu_api
 from .utils import split_msg
 from ..exceptions import NetworkError
 from ..utils import NGM, normalize_map_mode
-from .map_context import resolve_map_id, remember_map_and_set
+from .map_context import resolve_map_id, remember_map
 from ..draw.osu_preview import render_preview, draw_osu_preview, draw_full_osu_preview
 
 video_preview_commands = {"视频预览", "完整视频", "vpreview", "vp"}
@@ -47,7 +47,7 @@ async def _(event: Event, state: T_State):
     if not (0 <= int(state["mode"]) <= 3):
         await UniMessage.text("模式应为0-3！\n0: std\n1:taiko\n2:ctb\n3: mania").finish()
     if state["target"]:
-        remember_map_and_set(event, osu_id, data["beatmapset_id"])
+        remember_map(event, osu_id, data["beatmapset_id"], request=state.get("score_map_request"))
     state["mode"] = normalize_map_mode(state["mode"], int(data["mode_int"]))
 
     command = state["command_name"]

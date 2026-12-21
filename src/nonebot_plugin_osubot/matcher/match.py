@@ -19,7 +19,7 @@ except ImportError:
 
 
 from .registration import CommandArgs, osu_command
-from .map_context import get_last_match_id, remember_match
+from .map_context import get_last_match_id, match_query
 from ..draw.match_history import draw_match_history
 
 match = osu_command("match", aliases={"mp"})
@@ -102,12 +102,12 @@ async def _help(bot: Bot, arg: CommandArgs, event: Event):
     if not arg or not arg.isdigit():
         await match.finish("请输入比赛/多人房 ID，例如：/mp 3985712")
     try:
-        pages = await draw_match_history(arg)
+        with match_query(event, arg):
+            pages = await draw_match_history(arg)
     except Exception as e:
         logger.opt(exception=e).error(f"绘制 match 历史失败: match_id={arg}")
         await match.finish(f"查询失败，请稍后再试或联系管理员\n错误信息: {e}")
 
-    remember_match(event, arg)
     # 单图：直接回复发送
     if len(pages) == 1:
         await _send_with_retry(lambda: UniMessage.image(raw=pages[0]).finish(reply_to=True))

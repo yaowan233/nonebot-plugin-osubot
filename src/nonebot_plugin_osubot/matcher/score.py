@@ -1,4 +1,3 @@
-from nonebot.params import Depends
 from nonebot.typing import T_State
 from nonebot.internal.adapter import Event
 from nonebot_plugin_alconna import UniMessage
@@ -6,7 +5,7 @@ from nonebot_plugin_alconna import UniMessage
 from .registration import osu_command
 from ..utils import NGM
 from .utils import split_msg
-from .map_context import resolve_map_id, remember_map, track_explicit_map
+from .map_context import resolve_map_id, remember_map
 from ..draw import get_score_data, draw_score_history
 from ..exceptions import NetworkError
 from ..draw.score import draw_score_by_id
@@ -30,7 +29,7 @@ async def _by_id(event: Event, state: T_State):
     await UniMessage.image(raw=data).finish(reply_to=True)
 
 
-@score.handle(parameterless=[split_msg(), Depends(track_explicit_map)])
+@score.handle(parameterless=[split_msg()])
 async def _score(event: Event, state: T_State):
     if "error" in state:
         await UniMessage.text(state["error"]).finish(reply_to=True)
@@ -65,7 +64,7 @@ async def _score(event: Event, state: T_State):
     await UniMessage.image(raw=data).finish(reply_to=True)
 
 
-@score_history.handle(parameterless=[split_msg(), Depends(track_explicit_map)])
+@score_history.handle(parameterless=[split_msg()])
 async def _score_history(event: Event, state: T_State):
     if "error" in state:
         await UniMessage.text(state["error"]).finish(reply_to=True)

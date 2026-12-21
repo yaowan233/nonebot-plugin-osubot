@@ -5,7 +5,7 @@ from nonebot.internal.adapter import Event
 from nonebot_plugin_alconna import UniMessage
 
 from .registration import osu_event
-from .map_context import remember_map_and_set, remember_set
+from .map_context import map_selection
 from ..api import osu_api
 from ..beatmap_validation import SuspiciousBeatmapError
 from ..draw import draw_bmap_info, draw_map_info
@@ -33,15 +33,15 @@ async def _url(event: Event, bid: tuple = RegexGroup()):
     set_id, set_map_id, direct_map_id = bid
     beatmap_id = set_map_id or direct_map_id
     try:
-        if beatmap_id:
-            if not set_id:
-                map_data = await osu_api("map", map_id=int(beatmap_id))
-                set_id = str(map_data["beatmapset_id"])
-            image = await draw_map_info(beatmap_id, [])
-            remember_map_and_set(event, beatmap_id, set_id)
-        else:
-            image = await draw_bmap_info(set_id)
-            remember_set(event, set_id)
+        with map_selection(event, beatmap_id, set_id) as selection:
+            if beatmap_id:
+                if not set_id:
+                    map_data = await osu_api("map", map_id=int(beatmap_id))
+                    set_id = str(map_data["beatmapset_id"])
+                    selection.set_id = set_id
+                image = await draw_map_info(beatmap_id, [])
+            else:
+                image = await draw_bmap_info(set_id)
     except SuspiciousBeatmapError as error:
         await UniMessage.text(str(error)).finish(reply_to=True)
     except Exception:

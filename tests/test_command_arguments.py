@@ -25,18 +25,17 @@ def dispatch(after_nonebot_init, monkeypatch):
     monkeypatch.setattr(utils, "get_uid_by_name", AsyncMock(return_value=33))
     monkeypatch.setattr(Bot, "call_api", AsyncMock(return_value={"message_id": 1}))
 
-    async def send(text, method=None, result=b"image"):
+    async def send(text, method=None, result=b"image", *, self_id=1):
+        bot = Bot(nonebot.get_adapter(Adapter), str(self_id))
+        event = fake_group_message_event_v11(self_id=self_id, message=Message(text))
         if method is None:
-            await handle_event(
-                Bot(nonebot.get_adapter(Adapter), "1"), fake_group_message_event_v11(message=Message(text))
-            )
+            await handle_event(bot, event)
             return Bot.call_api
         module, func = method.split(".")
         target = import_module(f"nonebot_plugin_osubot.matcher.{module}")
         output = AsyncMock(return_value=result)
         monkeypatch.setattr(target, func, output)
-        event = fake_group_message_event_v11(message=Message(text))
-        await handle_event(Bot(nonebot.get_adapter(Adapter), "1"), event)
+        await handle_event(bot, event)
         return output
 
     return send
@@ -97,6 +96,33 @@ async def test_map_targets(dispatch, monkeypatch, text, target):
     monkeypatch.setattr(api, "get_beatmapsets_info", AsyncMock(return_value=SimpleNamespace(beatmaps=maps)))
     output = await dispatch(text, "map.draw_map_info")
     assert output.await_args.args == (target, ["HD"] if "+HD" in text else [])
+
+
+@pytest.mark.parametrize(
+    ("command", "method"),
+    [
+        ("/bm https://osu.ppy.sh/b/123", "map.draw_bmap_info"),
+        ("/bm https://osu.ppy.sh/beatmapsets/45#osu/123", "map.draw_bmap_info"),
+        ("/dl https://osu.ppy.sh/b/123", "osudl.download_map"),
+        ("/反键 https://osu.ppy.sh/b/123", "map_convert.convert_mania_map"),
+        ("/s https://osu.ppy.sh/beatmapsets/45#osu/123", "score.get_score_data"),
+        ("/m https://osu.ppy.sh/beatmapsets/45#osu/123", "map.draw_map_info"),
+    ],
+)
+async def test_difficulty_links_keep_both_ids_for_followups(dispatch, monkeypatch, tmp_path, command, method):
+    from nonebot_plugin_osubot.matcher import map_context, utils
+
+    for module in (map_context, utils):
+        monkeypatch.setattr(module, "osu_api", AsyncMock(return_value={"beatmapset_id": 45}))
+    output = tmp_path / "test.osz"
+    output.write_bytes(b"result")
+    result = output if command.startswith(("/dl", "/反键")) else b"image"
+    lookup = await dispatch(command, method, result, self_id=2)
+    lookup.assert_awaited_once()
+    context = await map_context.resolve_map_context(fake_group_message_event_v11())
+    assert (context.map_id, context.set_id) == ("123", "45")
+    score = await dispatch("/s", "score.get_score_data")
+    assert score.await_args.args[4] == "123"
 
 
 async def test_explicit_invalid_target_never_reuses_last_map(dispatch):
@@ -224,6 +250,57 @@ async def test_multi_user_and_background(dispatch):
 
     out = await dispatch("/bg 123 456", "getbg.get_bg", Image.new("RGB", (1, 1)))
     assert [c.args[0] for c in out.await_args_list] == ["123", "456"]
+
+
+async def test_score_follows_background_on_another_bot_in_same_group(dispatch):
+    from PIL import Image
+
+    background = await dispatch("/bg 123", "getbg.get_bg", Image.new("RGB", (1, 1)), self_id=2)
+    background.assert_awaited_once_with("123")
+    score = await dispatch("/s", "score.get_score_data")
+    score.assert_awaited_once()
+    assert score.await_args.args[4] == "123"
+    assert score.await_args.kwargs["prefer_pp"] is True
+
+
+async def test_score_can_follow_background_before_download_and_newer_map_wins(dispatch, monkeypatch):
+    from PIL import Image
+    from nonebot_plugin_osubot.matcher.map_context import get_last_map_id, remember_map
+
+    group = fake_group_message_event_v11()
+    remember_map(group, 999)
+    score = AsyncMock(return_value=b"score")
+    monkeypatch.setattr(import_module("nonebot_plugin_osubot.matcher.score"), "get_score_data", score)
+
+    async def download(bid):
+        await dispatch("/s")
+        await dispatch("/map 321", "map.draw_map_info")
+        return Image.new("RGB", (1, 1))
+
+    monkeypatch.setattr(import_module("nonebot_plugin_osubot.matcher.getbg"), "get_bg", download)
+    await asyncio.wait_for(dispatch("/bg 123", self_id=2), 3)
+    score.assert_awaited_once()
+    assert score.await_args.args[4] == "123"
+    assert get_last_map_id(group) == "321"
+
+
+@pytest.mark.parametrize(("targets", "expected"), [("456", "999"), ("123 456", "123")])
+async def test_failed_background_keeps_last_successful_selection(dispatch, monkeypatch, targets, expected):
+    from PIL import Image
+    from nonebot_plugin_osubot.exceptions import NetworkError
+    from nonebot_plugin_osubot.matcher.map_context import remember_map
+
+    remember_map(fake_group_message_event_v11(), 999)
+
+    async def download(bid):
+        if bid == "456":
+            raise NetworkError("连接超时")
+        return Image.new("RGB", (1, 1))
+
+    monkeypatch.setattr(import_module("nonebot_plugin_osubot.matcher.getbg"), "get_bg", download)
+    await dispatch(f"/bg {targets}", self_id=2)
+    score = await dispatch("/s", "score.get_score_data")
+    assert score.await_args.args[4] == expected
 
 
 async def test_profiles_accept_multiple_players(dispatch, monkeypatch):
@@ -355,14 +432,110 @@ async def test_zero_range_same_for_full_and_short_names(dispatch, command):
 
 
 async def test_room_keeps_classic_match_context_for_mp(dispatch):
-    await dispatch("/mp 456", "match.draw_match_history", [b"image"])
+    await dispatch("/mp 456", "match.draw_match_history", [b"image"], self_id=2)
     await dispatch("/mra r123", "rating.draw_rating")
-    rating = await dispatch("/rt", "rating.draw_rating")
+    rating = await dispatch("/rt", "rating.draw_rating", self_id=2)
     rating.assert_awaited_once_with("r123")
     history = await dispatch("/mp", "match.draw_match_history", [b"image"])
     history.assert_awaited_once_with("456")
-    rating = await dispatch("/mra", "rating.draw_rating")
+    rating = await dispatch("/mra", "rating.draw_rating", self_id=2)
     rating.assert_awaited_once_with("456")
+
+
+@pytest.mark.parametrize(("command", "expected_classic"), [("/rt 321", "321"), ("/rt r321", "123")])
+async def test_match_in_progress_and_later_selection(dispatch, monkeypatch, command, expected_classic):
+    from nonebot_plugin_osubot.matcher import map_context
+
+    async def render(match_id):
+        await dispatch(command, "rating.draw_rating")
+        return [b"history"]
+
+    monkeypatch.setattr(import_module("nonebot_plugin_osubot.matcher.match"), "draw_match_history", render)
+    await dispatch("/mp 123", self_id=2)
+    event = fake_group_message_event_v11()
+    assert map_context.get_last_match_id(event) == expected_classic
+    assert map_context.get_last_rating_id(event) == command.split()[1]
+
+
+async def test_match_available_before_render_and_failure_restores_previous(dispatch, monkeypatch):
+    from nonebot_plugin_osubot.exceptions import NetworkError
+
+    await dispatch("/mp 456", "match.draw_match_history", [b"history"])
+    seen = []
+
+    async def render(match_id):
+        lookup = await dispatch("/rt", "rating.draw_rating")
+        seen.append(lookup.await_args.args[0] if lookup.await_args else None)
+        return [b"history"]
+
+    monkeypatch.setattr(import_module("nonebot_plugin_osubot.matcher.match"), "draw_match_history", render)
+    await dispatch("/mp 123", self_id=2)
+    assert seen == ["123"]
+    failed = AsyncMock(side_effect=NetworkError("timeout"))
+    monkeypatch.setattr(import_module("nonebot_plugin_osubot.matcher.rating"), "draw_rating", failed)
+    await dispatch("/rt r321")
+    failed.assert_awaited_once_with("r321")
+    rating = await dispatch("/mra", "rating.draw_rating", self_id=2)
+    rating.assert_awaited_once_with("123")
+
+
+@pytest.mark.parametrize(
+    ("command", "method", "is_set"),
+    [
+        ("/au 123", "audio.get_preview_audio", False),
+        ("/预览 123", "preview.osu_api", False),
+        ("/vp 123", "preview.osu_api", False),
+        ("https://osu.ppy.sh/beatmapsets/45#osu/123", "url_match.draw_map_info", False),
+        ("/ra peppy 123", "replay.render_replay_with_core", False),
+        ("/倍速 123 1.2", "map_convert.convert_mania_map", False),
+        ("/cv --map 123 --rate 1.2", "map_convert.convert_mania_map", False),
+        ("/bm 45", "map.draw_bmap_info", True),
+        ("/dl 45", "osudl.download_map", True),
+        ("/反键 45", "map_convert.convert_mania_map", True),
+        ("/cv --set 45 --fln", "map_convert.convert_mania_map", True),
+        ("https://osu.ppy.sh/beatmapsets/45", "url_match.draw_bmap_info", True),
+        ("/au s45", "audio.get_beatmapset_preview_audio", True),
+    ],
+)
+async def test_explicit_selection_works_during_fetch_and_cannot_overwrite_newer_map(
+    dispatch, monkeypatch, tmp_path, command, method, is_set
+):
+    from nonebot_plugin_osubot.matcher import audio, map_context, map_convert, preview
+    from nonebot_plugin_osubot.draw.replay import ReplayPreview
+
+    event = fake_group_message_event_v11()
+    map_context.remember_map(event, 999, 888)
+    metadata = {"id": 123, "beatmapset_id": 45, "mode_int": 0}
+    for module in (audio, map_convert):
+        monkeypatch.setattr(module, "osu_api", AsyncMock(return_value=metadata))
+    monkeypatch.setattr(map_convert, "Beatmap", SimpleNamespace)
+    monkeypatch.setattr(map_convert, "get_beatmapsets_info", AsyncMock())
+    output = tmp_path / "test.osz"
+    output.write_bytes(b"result")
+    monkeypatch.setattr(preview, "render_preview", AsyncMock(return_value=b"preview"))
+    monkeypatch.setattr(preview, "draw_full_osu_preview", AsyncMock(return_value=output))
+    results = {
+        "preview.osu_api": metadata,
+        "osudl.download_map": output,
+        "map_convert.convert_mania_map": output,
+        "replay.render_replay_with_core": ReplayPreview(output, {}, {"meta-data": {"beatmap-id": 123}}),
+    }
+    seen = []
+
+    async def fetch(*args, **kwargs):
+        if is_set:
+            seen.append(await map_context.get_last_set_id(event))
+        else:
+            lookup = await dispatch("/s", "score.get_score_data")
+            seen.append(lookup.await_args.args[4] if lookup.await_args else None)
+        await dispatch("/map 321", "map.draw_map_info")
+        return results.get(method, b"image")
+
+    module, function = method.split(".")
+    monkeypatch.setattr(import_module(f"nonebot_plugin_osubot.matcher.{module}"), function, fetch)
+    await asyncio.wait_for(dispatch(command, self_id=2), 3)
+    assert seen == ["45" if is_set else "123"]
+    assert map_context.get_last_map_id(event) == "321"
 
 
 @pytest.mark.parametrize(
@@ -610,6 +783,41 @@ async def test_explicit_map_available_while_rendering(dispatch, monkeypatch, com
     await asyncio.wait_for(dispatch(command), 3)
     assert [call.args[0] for call in lookup.await_args_list] == ["123", "321"]
     assert get_last_map_id(group) == "321"
+
+
+@pytest.mark.parametrize(
+    ("command", "method"),
+    [
+        ("/m 123", "map.draw_map_info"),
+        ("/s 123", "score.get_score_data"),
+        ("/ss 123", "score.draw_score_history"),
+        ("/预览 123", "preview.render_preview"),
+        ("/au 123", "audio.get_preview_audio"),
+        ("/bm 45", "map.draw_bmap_info"),
+    ],
+)
+async def test_selection_precedes_binding_lookup(dispatch, monkeypatch, command, method):
+    from PIL import Image
+    from nonebot_plugin_osubot.matcher import audio, map_context, preview, utils
+
+    event = fake_group_message_event_v11()
+    map_context.remember_map(event, 999, 888)
+    binding = utils.find_binding
+    seen = []
+
+    async def delayed_binding(*args, **kwargs):
+        context = await map_context.resolve_map_context(event)
+        seen.append((context.map_id, context.set_id))
+        await dispatch("/bg 321", "getbg.get_bg", Image.new("RGB", (1, 1)))
+        return await binding(*args, **kwargs)
+
+    monkeypatch.setattr(utils, "find_binding", delayed_binding)
+    for module in (audio, preview):
+        monkeypatch.setattr(module, "osu_api", AsyncMock(return_value={"beatmapset_id": 45, "mode_int": 0}))
+    rendered = await asyncio.wait_for(dispatch(command, method, self_id=2), 3)
+    rendered.assert_awaited_once()
+    assert seen == [(None, "45") if command == "/bm 45" else ("123", None)]
+    assert map_context.get_last_map_id(event) == "321"
 
 
 @pytest.mark.parametrize("command", ["/rs", "/ps", "/bs"])

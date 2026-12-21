@@ -1,11 +1,10 @@
-from nonebot.params import Depends
 from nonebot.typing import T_State
 from nonebot.internal.adapter import Event
 from nonebot_plugin_alconna import UniMessage
 
 from .registration import osu_command
 from .utils import split_msg
-from .map_context import resolve_map_id, get_last_set_id, remember_map, remember_set, track_explicit_map
+from .map_context import resolve_map_id, get_last_set_id, remember_map, remember_set
 from ..exceptions import NetworkError
 from ..beatmap_validation import SuspiciousBeatmapError
 from ..draw import draw_map_info, draw_bmap_info
@@ -15,7 +14,7 @@ osu_map = osu_command("map", aliases={"m", "beatmap"})
 bmap = osu_command("bmap", aliases={"bm"})
 
 
-@osu_map.handle(parameterless=[split_msg(), Depends(track_explicit_map)])
+@osu_map.handle(parameterless=[split_msg()])
 async def _map(event: Event, state: T_State):
     if "error" in state:
         await UniMessage.text(state["error"]).finish(reply_to=True)
@@ -57,6 +56,8 @@ async def _bmap(event: Event, state: T_State):
     except NetworkError as e:
         mods = f" mod:{state['mods']}" if state["mods"] else ""
         await UniMessage.text(f"在查找地图setid:{set_id}{mods}时 {str(e)}").finish(reply_to=True)
-    if explicit_set_id:
-        remember_set(event, set_id)
+    if bid := state.get("map_for_set"):
+        remember_map(event, bid, set_id, request=state.get("score_map_request"))
+    elif explicit_set_id:
+        remember_set(event, set_id, request=state.get("score_map_request"))
     await UniMessage.image(raw=m).finish(reply_to=True)

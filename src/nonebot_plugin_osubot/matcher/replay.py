@@ -1,5 +1,6 @@
 import re
 import math
+from contextlib import nullcontext
 from dataclasses import dataclass
 
 from nonebot.exception import ActionFailed
@@ -9,7 +10,7 @@ from nonebot_plugin_orm import get_session
 from nonebot_plugin_alconna import UniMessage
 
 from .registration import CommandArgs, osu_command
-from .map_context import resolve_map_id
+from .map_context import resolve_map_id, score_map_query
 from ..api import get_server
 from ..utils import parse_score_link
 from ..bindings import find_binding
@@ -184,8 +185,10 @@ async def _handle_local_replay(bot, event, files, local, options):
             "也可直接发送 .osr 开始默认分析。"
         ).finish(reply_to=True)
     await UniMessage.text("正在分析上传的回放，请稍候…").send(reply_to=True)
-    preview = await analyse_replay_upload(bot, event, options)
-    await replay_result_message(preview, event).finish(reply_to=True)
+    with score_map_query(event) as request:
+        preview = await analyse_replay_upload(bot, event, options)
+        message = replay_result_message(preview, event, request=request)
+    await message.finish(reply_to=True)
 
 
 @replay_analysis.handle()
@@ -196,8 +199,10 @@ async def _replay(event: Event, arg: CommandArgs):
         if implicit:
             query.bid = await resolve_map_id(event)
         validate_replay_query(query)
-        if query.score_id is None:
-            if query.user is None:
+        with nullcontext() if implicit else score_map_query(event) as request:
+            if request and query.bid:
+                request.select(query.bid)
+            if query.score_id is None and query.user is None:
                 binding = await find_binding("osu", str(event.get_user_id()), session_factory=get_session)
                 if binding is None:
                     await UniMessage.text(
@@ -206,18 +211,18 @@ async def _replay(event: Event, arg: CommandArgs):
                 query.user = str(binding.osu_id)
                 if query.mode is None:
                     query.mode = get_server("osu").parse_mode(str(binding.osu_mode)).key
-        preview = await render_replay_with_core(
-            score_id=query.score_id,
-            user=query.user,
-            bid=query.bid,
-            mode=query.mode,
-            score_select=query.score_select,
-            include_fails=query.include_fails,
-            fmt=query.fmt,
-            times=query.times,
-            duration=query.duration,
-        )
-        message = replay_result_message(preview, event, query.bid, remember=not implicit)
+            preview = await render_replay_with_core(
+                score_id=query.score_id,
+                user=query.user,
+                bid=query.bid,
+                mode=query.mode,
+                score_select=query.score_select,
+                include_fails=query.include_fails,
+                fmt=query.fmt,
+                times=query.times,
+                duration=query.duration,
+            )
+            message = replay_result_message(preview, event, query.bid, remember=not implicit, request=request)
     except (ValueError, CorePreviewError) as error:
         await UniMessage.text(f"{error}\n发送 /oh 回放 查看用法。目标成绩需有可访问的回放。").finish(reply_to=True)
     await message.finish(reply_to=True)

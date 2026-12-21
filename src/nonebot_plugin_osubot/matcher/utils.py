@@ -1,4 +1,5 @@
 import re
+from contextlib import nullcontext
 
 from nonebot.internal.params import Depends
 from nonebot_plugin_alconna import At, UniMsg
@@ -7,6 +8,7 @@ from nonebot.internal.adapter import Event
 from nonebot_plugin_orm import get_session
 
 from .registration import CommandArgs
+from .map_context import PendingScoreMap, score_map_query
 from ..utils import BEATMAP_URL_PATTERN, BEATMAPSET_URL_PATTERN, mods2list, parse_score_link
 from ..api import get_server, get_uid_by_name, osu_api
 from ..bindings import find_binding, get_binding_spec
@@ -180,6 +182,7 @@ def _split_compact_filters(arg: str) -> str:
 
 
 _MAP_COMMANDS = {"map", "bmap", "au", "预览"}
+_MAP_QUERIES = _MAP_COMMANDS | {"score", "scorelist"}
 _MAP_REFERENCE = re.compile(
     rf"(?<!\S)(?:(?:{BEATMAPSET_URL_PATTERN.pattern}|{BEATMAP_URL_PATTERN.pattern})/?(?:\?\S*)?"
     r"|(?P<kind>beatmapset|set|s|beatmap|b)\s*(?P<number>\d+))(?=$|[\s:+＋&]|#\d)",
@@ -209,9 +212,7 @@ def _extract_map_reference(arg: str, unquoted: str) -> tuple[str, str | None, st
     return arg, bid, sid
 
 
-async def _map_target(arg: str, state: T_State) -> str:
-    from ..api import get_beatmapsets_info
-
+def _map_target(arg: str, state: T_State) -> str:
     command = state["canonical_command"]
     # Keep offsets intact while looking for identifiers outside quoted filters.
     unquoted = re.sub(_QUOTED, lambda match: " " * len(match[0]), arg)
@@ -222,20 +223,38 @@ async def _map_target(arg: str, state: T_State) -> str:
             return ""
     arg, bid, sid = _extract_map_reference(arg, unquoted)
     state["explicit_map_id"] = bool(bid or sid)
-    if command == "bmap":
-        if bid and not sid:
-            sid = str((await osu_api("map", map_id=int(bid)))["beatmapset_id"])
-        state["target"] = sid
-    elif sid and not bid:
+    if sid:
         state["set_id"] = sid
-        if command != "au":
+    if command == "bmap":
+        state["map_for_set"] = bid
+        state["target"] = sid or bid
+    else:
+        state["target"] = bid
+    return arg
+
+
+async def _select_map(state: T_State, request: PendingScoreMap) -> None:
+    """Reserve the command's place before any network or account lookup."""
+    from ..api import get_beatmapsets_info
+
+    state["score_map_request"] = request
+    if state.get("score_id"):
+        return  # draw_score_by_id selects the map when it receives the score.
+    command = state["canonical_command"]
+    sid = state.get("set_id")
+    if bid := state.get("map_for_set"):
+        request.select(bid, sid)
+        if not sid:
+            state["target"] = str((await osu_api("map", map_id=int(bid)))["beatmapset_id"])
+    elif command == "bmap":
+        request.select(None, state["target"])
+    else:
+        if sid and not state["target"] and command != "au":
             maps = (await get_beatmapsets_info(int(sid))).beatmaps
             if not maps:
                 raise NetworkError("谱面集中没有可用难度")
             state["target"] = str(max(maps, key=lambda bm: bm.difficulty_rating).id)
-    else:
-        state["target"] = bid
-    return arg
+        request.select(state["target"], sid)
 
 
 def _map_arguments(arg: str, state: T_State) -> None:
@@ -244,7 +263,7 @@ def _map_arguments(arg: str, state: T_State) -> None:
         state["target"] = values.pop(0)
     if not values:
         return
-    if state["canonical_command"] != "map" or not state["target"]:
+    if state["canonical_command"] != "map" or not (state["target"] or state.get("set_id")):
         state["error"] = "请输入有效的谱面编号或链接"
         return
     fields = ["acc", "combo", "miss"]
@@ -326,7 +345,7 @@ def _parse_direct_score(state: T_State, name: str, selector: str | None, hash_nu
     if not state.get("explicit_map_id") and int(state["target"] or 0) >= 100_000_000:
         state["score_id"] = int(state["target"])
         state["target"] = None
-    if not state["target"] and "score_id" not in state:
+    if not state["target"] and not state.get("set_id") and "score_id" not in state:
         for field, op, value in state["query"]:
             if op in {"=", "=="} and field_name(field, value) == "score_id":
                 if len(state["query"]) != 1 or not value.isdecimal():
@@ -341,13 +360,18 @@ def _parse_direct_score(state: T_State, name: str, selector: str | None, hash_nu
         raise ValueError(error)
 
 
-def _initialize_query(state: T_State, user_data) -> None:
+def _set_binding(state: T_State, user_data) -> None:
     state["user"] = user_data.osu_id if user_data else 0
-    state["mode"] = str(user_data.osu_mode) if user_data else "0"
     state["username"] = user_data.osu_name if user_data else ""
     state["bound_user"] = state["user"]
-    state["bound_mode"] = state["mode"]
+    state["bound_mode"] = str(user_data.osu_mode) if user_data else "0"
     state["bound_username"] = state["username"]
+    if not state["mode_explicit"]:
+        state["mode"] = state["bound_mode"]
+
+
+def _initialize_query(state: T_State) -> None:
+    state["mode"] = "0"
     state["mode_explicit"] = False
     state["mods"] = []
     state["range"] = None
@@ -420,37 +444,46 @@ def split_msg():
         command = state["canonical_command"]
         if command == "mu" and arg:
             state["profile_targets"] = [name.strip() for name in re.split(r"[,，、\n]+", arg) if name.strip()]
+            yield
             return
         arg, selector, player_id = player_selector(arg)
         if selector == "qq":
             qq = player_id
-        official = await find_binding("osu", qq, session_factory=get_session)
-        _initialize_query(state, official)
-        if selector and command in _MAP_COMMANDS:
-            state["error"] = "请指定谱面编号或链接，不能使用玩家编号"
-            return
-        if selector == "invalid":
-            state["error"] = "请只指定一个有效的玩家 UID 或 QQ 号"
-            return
+        _initialize_query(state)
         try:
-            if command in _MAP_COMMANDS | {"score", "scorelist"}:
-                arg = await _map_target(arg, state)
+            if selector and command in _MAP_COMMANDS:
+                raise ValueError("请指定谱面编号或链接，不能使用玩家编号")
+            if selector == "invalid":
+                raise ValueError("请只指定一个有效的玩家 UID 或 QQ 号")
+            if command in _MAP_QUERIES:
+                arg = _map_target(arg, state)
             if command in SCORE_FILTER_COMMANDS:
                 arg = extract_bp_shorthands(arg, state["query"])
             arg, hash_number = _parse_options(arg, state)
             name = _parse_numbers(arg, state, hash_number)
             if command in {"score", "scorelist"}:
                 _parse_direct_score(state, name, selector, hash_number)
-        except (NetworkError, ValueError) as error:
+        except ValueError as error:
             state["error"] = str(error)
-            return
-        if "score_id" in state or "error" in state:
+        if "error" in state:
+            yield
             return
         if command in SCORE_FILTER_COMMANDS:
             alias = state["command_name"]
             state["command_name"] = _SCORE_ALIASES.get(alias, alias)
             _apply_list_range(state)
-        await _resolve_player(state, name, selector, player_id, qq, official)
-        _resolve_mode(state)
+        explicit = command in _MAP_QUERIES and (state["target"] or state.get("set_id") or state.get("score_id"))
+        with score_map_query(event) if explicit else nullcontext() as request:
+            if request:
+                try:
+                    await _select_map(state, request)
+                except (NetworkError, ValueError) as error:
+                    state["error"] = str(error)
+            if "score_id" not in state and "error" not in state:
+                official = await find_binding("osu", qq, session_factory=get_session)
+                _set_binding(state, official)
+                await _resolve_player(state, name, selector, player_id, qq, official)
+                _resolve_mode(state)
+            yield
 
     return Depends(dependency)

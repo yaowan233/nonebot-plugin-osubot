@@ -7,7 +7,7 @@ from asyncio import TimerHandle
 from difflib import SequenceMatcher
 
 from nonebot.log import logger
-from nonebot.params import T_State
+from nonebot.params import Depends, T_State
 from expiringdict import ExpiringDict
 from nonebot.internal.rule import Rule, Event
 from nonebot_plugin_alconna import AlconnaMatcher, At, UniMsg, UniMessage
@@ -17,6 +17,7 @@ from nonebot_plugin_orm import get_session
 from sqlalchemy import select
 
 from .registration import osu_command, osu_event
+from .map_context import onebot_group_key
 from ..schema.score import UnifiedScore
 from ..utils import NGM
 from ..info import get_bg
@@ -27,6 +28,10 @@ from ..database.models import UserData
 from ..api import safe_async_get, get_user_scores
 from ..file import map_path
 from ..draw.core_preview import guess_preview_options, render_with_core, read_core_output
+
+
+def _game_session(event: Event, session_id: str = SessionId(SessionIdType.GROUP)) -> str:
+    return onebot_group_key(event) or session_id
 
 
 class GameType:
@@ -182,7 +187,7 @@ async def _(
     state: T_State,
     matcher: AlconnaMatcher,
     msg: UniMsg,
-    session_id: str = SessionId(SessionIdType.GROUP),
+    session_id: str = Depends(_game_session),
 ):
     if "error" in state:
         mode = str(random.randint(0, 3))
@@ -265,22 +270,22 @@ def chart_set_timeout(matcher: AlconnaMatcher, cid: str, timeout: float = 300):
     set_timeout_generic(matcher, GameType.CHART, chart_stop_game, cid, timeout)
 
 
-def game_running(session_id: str = SessionId(SessionIdType.GROUP)) -> bool:
+def game_running(session_id: str = Depends(_game_session)) -> bool:
     return bool(games.get(session_id, None))
 
 
-def pic_game_running(session_id: str = SessionId(SessionIdType.GROUP)) -> bool:
+def pic_game_running(session_id: str = Depends(_game_session)) -> bool:
     return bool(pic_games.get(session_id, None))
 
 
-def chart_game_running(session_id: str = SessionId(SessionIdType.GROUP)) -> bool:
+def chart_game_running(session_id: str = Depends(_game_session)) -> bool:
     return bool(chart_games.get(session_id, None))
 
 
 def create_word_matcher_handler(game_type: str, games_dict: dict):
     """Factory function to create word matcher handlers for different game types."""
 
-    async def handler(event: Event, session_id: str = SessionId(SessionIdType.GROUP)):
+    async def handler(event: Event, session_id: str = Depends(_game_session)):
         game_data = games_dict.get(session_id)
         if not game_data:
             return
@@ -310,17 +315,17 @@ chart_word_matcher = osu_event("chart_word_matcher", "message", Rule(chart_game_
 
 
 @word_matcher.handle()
-async def _(event: Event, session_id: str = SessionId(SessionIdType.GROUP)):
+async def _(event: Event, session_id: str = Depends(_game_session)):
     await create_word_matcher_handler(GameType.AUDIO, games)(event, session_id)
 
 
 @pic_word_matcher.handle()
-async def _(event: Event, session_id: str = SessionId(SessionIdType.GROUP)):
+async def _(event: Event, session_id: str = Depends(_game_session)):
     await create_word_matcher_handler(GameType.PIC, pic_games)(event, session_id)
 
 
 @chart_word_matcher.handle()
-async def _(event: Event, session_id: str = SessionId(SessionIdType.GROUP)):
+async def _(event: Event, session_id: str = Depends(_game_session)):
     await create_word_matcher_handler(GameType.CHART, chart_games)(event, session_id)
 
 
@@ -366,7 +371,7 @@ hint = osu_command("音频提示", takes_args=False, rule=Rule(game_running))
 
 
 @hint.handle()
-async def _(session_id: str = SessionId(SessionIdType.GROUP)):
+async def _(session_id: str = Depends(_game_session)):
     await handle_hint_generic(GameType.AUDIO, games, session_id, hint)
 
 
@@ -374,7 +379,7 @@ pic_hint = osu_command("图片提示", takes_args=False, rule=Rule(pic_game_runn
 
 
 @pic_hint.handle()
-async def _(session_id: str = SessionId(SessionIdType.GROUP)):
+async def _(session_id: str = Depends(_game_session)):
     await handle_hint_generic(GameType.PIC, pic_games, session_id, pic_hint)
 
 
@@ -382,7 +387,7 @@ chart_hint = osu_command("谱面提示", takes_args=False, rule=Rule(chart_game_
 
 
 @chart_hint.handle()
-async def _(session_id: str = SessionId(SessionIdType.GROUP)):
+async def _(session_id: str = Depends(_game_session)):
     await handle_hint_generic(GameType.CHART, chart_games, session_id, chart_hint)
 
 
@@ -394,7 +399,7 @@ async def _(
     state: T_State,
     matcher: AlconnaMatcher,
     msg: UniMsg,
-    session_id: str = SessionId(SessionIdType.GROUP),
+    session_id: str = Depends(_game_session),
 ):
     if "error" in state:
         mode = str(random.randint(0, 3))
@@ -446,7 +451,7 @@ async def _(
     state: T_State,
     matcher: AlconnaMatcher,
     msg: UniMsg,
-    session_id: str = SessionId(SessionIdType.GROUP),
+    session_id: str = Depends(_game_session),
 ):
     if chart_games.get(session_id):
         await matcher.finish("现在还有进行中的猜歌呢，请等待当前猜歌结束")
@@ -501,8 +506,3 @@ async def _(
         UniMessage.text(f"开始{game_name}猜歌游戏，猜猜下面谱面的曲名吧，该曲抽选自 {selected_user} 的bp")
         + UniMessage.image(raw=pic)
     ).finish()
-
-
-@chart_word_matcher.handle()
-async def _(event: Event, session_id: str = SessionId(SessionIdType.GROUP)):
-    await create_word_matcher_handler(GameType.CHART, chart_games)(event, session_id)

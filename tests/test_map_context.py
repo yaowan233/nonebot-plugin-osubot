@@ -98,11 +98,12 @@ async def test_groupmate_converts_current_map_or_set(tmp_path, has_map, argument
     assert await get_last_set_id(first) == str(expected_set)
 
 
-def test_private_contexts_remain_scoped_by_user():
+@pytest.mark.parametrize(("other_user", "other_bot"), [(10002, 1), (10001, 2)])
+def test_private_contexts_remain_scoped_by_user_and_bot(other_user, other_bot):
     from nonebot_plugin_osubot.matcher.map_context import get_last_map_id, remember_map
 
-    first = fake_private_message_event_v11(user_id=10001, original_message=Message("test"))
-    second = fake_private_message_event_v11(user_id=10002, original_message=Message("test"))
+    first = fake_private_message_event_v11(self_id=1, user_id=10001, original_message=Message("test"))
+    second = fake_private_message_event_v11(self_id=other_bot, user_id=other_user, original_message=Message("test"))
     remember_map(first, 12345)
 
     assert get_last_map_id(first) == "12345"

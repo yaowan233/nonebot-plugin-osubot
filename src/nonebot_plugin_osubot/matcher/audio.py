@@ -46,18 +46,19 @@ async def _audio(event: Event, state: T_State):
         return
 
     voice: bytes | None = None
+    request = state.get("score_map_request")
     try:
-        if state.get("set_id"):
+        if state.get("set_id") and explicit_id is None:
             voice = await get_beatmapset_preview_audio(int(state["set_id"]))
             if voice:
-                remember_set(event, state["set_id"])
+                remember_set(event, state["set_id"], request=request)
         elif explicit_id is not None:
             voice, sid = await _fetch_voice(explicit_id)
             if voice:
                 if sid is None:
-                    remember_set(event, explicit_id)
+                    remember_set(event, explicit_id, request=request)
                 else:
-                    remember_map(event, explicit_id, sid)
+                    remember_map(event, explicit_id, sid, request=request)
         else:
             # 未带 ID 时复用上下文：优先上一次 map 的 bid，其次上一次 bmap 的 sid
             context = await resolve_map_context(event)

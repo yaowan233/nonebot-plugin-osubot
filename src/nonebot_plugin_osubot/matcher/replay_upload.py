@@ -6,7 +6,7 @@ from nonebot_plugin_alconna import UniMessage
 from nonebot_plugin_apscheduler import scheduler
 
 from .registration import osu_event
-from .map_context import remember_map
+from .map_context import PendingScoreMap, remember_map, score_map_query
 from ..draw.replay import ReplayPreview, replay_summary
 from ..draw.core_preview import read_core_output
 from ..replay_uploads import (
@@ -22,13 +22,18 @@ from ..replay_uploads import (
 
 
 def replay_result_message(
-    preview: ReplayPreview, event: Event, fallback_bid: str | None = None, *, remember: bool = True
+    preview: ReplayPreview,
+    event: Event,
+    fallback_bid: str | None = None,
+    *,
+    remember: bool = True,
+    request: PendingScoreMap | None = None,
 ) -> UniMessage:
     raw = read_core_output(preview.path)
     metadata = preview.beatmap_info.get("meta-data") or {}
     bid = metadata.get("beatmap-id") or fallback_bid
     if remember and str(bid).isdecimal() and int(bid) > 0:
-        remember_map(event, bid)
+        remember_map(event, bid, request=request)
     message = UniMessage.text(replay_summary(preview) + "\n")
     if preview.path.suffix.lower() == ".mp4":
         message += UniMessage.video(raw=raw, name=preview.path.name)
@@ -70,8 +75,10 @@ async def receive_replay_attachments(bot: Bot, event: Event, state: T_State):
                 ).send()
                 return
             await UniMessage.text("已收到回放，正在分析，请稍候…").send()
-            preview = await analyse_replay_upload(bot, event)
-            await replay_result_message(preview, event).send()
+            with score_map_query(event) as request:
+                preview = await analyse_replay_upload(bot, event)
+                message = replay_result_message(preview, event, request=request)
+            await message.send()
     except Exception as error:
         await UniMessage.text(f"回放文件分析失败：{error}\n自制或已修改谱面可上传匹配的 .osu，再发送 /ra 本地。").send()
 
