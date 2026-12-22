@@ -1,22 +1,21 @@
 import re
 
-from nonebot import on_command
-from nonebot.params import CommandArg
 from nonebot_plugin_alconna import UniMessage
-from nonebot.internal.adapter import Event, Message
+from nonebot.internal.adapter import Event
 from nonebot_plugin_orm import get_session
 from sqlalchemy import select, update
 
+from .registration import CommandArgs, osu_command
 from ..api import get_server
 from ..bindings import get_binding_spec
 from ..server import ModeVariant
 from ..utils import GMN, NGM
 
-update_mode = on_command("更新模式", aliases={"mode"}, priority=11, block=True)
+update_mode = osu_command("更新模式", aliases={"mo", "sm", "mode"})
 
 
 @update_mode.handle()
-async def _(event: Event, mode: Message = CommandArg()):
+async def _(event: Event, mode: CommandArgs):
     raw = mode.extract_plain_text().strip().replace("：", ":").replace("＆", "&")
     server = get_server("osu")
     for alias in re.findall(r"&(\w+)", raw):
@@ -25,7 +24,6 @@ async def _(event: Event, mode: Message = CommandArg()):
         except ValueError:
             continue
         raw = re.sub(rf"&{re.escape(alias)}\b", "", raw).strip()
-    # 兼容 /mode:4 的紧贴冒号写法
     mode_input = raw.lstrip(":").strip()
     uid = event.get_user_id()
     binding_spec = get_binding_spec(server.id)

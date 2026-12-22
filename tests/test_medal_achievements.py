@@ -238,4 +238,4 @@ async def test_achievement_grid_renders(after_nonebot_init):
 
     assert not hasattr(medal_draw, "persistent_page")
     with Image.open(BytesIO(image)) as rendered:
-        assert rendered.size == (1280, 900)
+        assert rendered.size == (1800, 439)

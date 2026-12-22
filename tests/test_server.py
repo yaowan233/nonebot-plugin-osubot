@@ -155,7 +155,9 @@ async def test_ppysb_adapter_hides_remote_offset_pagination(monkeypatch):
         return SimpleNamespace(
             mods=0,
             mode=0,
-            grade="A",
+            grade="F" if index == 10 else "A",
+            status=0 if index == 10 else 2,
+            time_elapsed=37500 if index == 10 else 100000,
             acc=98.0,
             score=index,
             play_time="2026-01-01T00:00:00",
@@ -200,6 +202,9 @@ async def test_ppysb_adapter_hides_remote_offset_pagination(monkeypatch):
     scores = await api._get_ppysb_user_scores(42, "osu", offset=10, limit=20)
 
     assert [score.total_score for score in scores] == list(range(10, 30))
+    assert not scores[0].passed
+    assert scores[0].elapsed_ms == 37500
+    assert scores[1].passed
 
 
 @pytest.mark.asyncio

@@ -1,16 +1,16 @@
 import asyncio
-import base64
+import hashlib
 from typing import Union
 from datetime import date, datetime, timedelta
 
-from PIL import UnidentifiedImageError
+from PIL import Image
 
 from nonebot_plugin_orm import get_session
 from sqlalchemy import select
 
 from .utils import info_calc
 from .info_svg import render_info_svg
-from .score import _player_avatar_data_uri, _team_icon_data
+from .score import _image_data_uri, _player_avatar_data_uri, _team_icon_data
 from .svg_render import file_data_uri, thumbnail_data_uri
 from ..mods import get_speed_change_labels
 from ..pp import cal_stars
@@ -29,6 +29,42 @@ _STAR_RATING_MODS = frozenset({"DT", "NC", "HT", "HR", "EZ", "DC", "DA"})
 
 def _has_star_rating_mod(score) -> bool:
     return any(mod.acronym.upper() in _STAR_RATING_MODS for mod in score.mods)
+
+
+async def _profile_stars(score, source: str) -> float:
+    beatmap = score.beatmap
+    if _has_star_rating_mod(score):
+        try:
+            path = await asyncio.wait_for(ensure_osu_file(beatmap.set_id, beatmap.id, beatmap.checksum), timeout=5)
+            return await asyncio.to_thread(cal_stars, score, str(path.absolute()), source)
+        except Exception:
+            pass
+    return beatmap.stars
+
+
+async def _profile_background(info: UnifiedUser, source: str) -> str | None:
+    directory = user_cache_path / str(info.id)
+    custom = directory / "info.png"
+
+    def encode(path):
+        with Image.open(path) as source_image:
+            return _image_data_uri(source_image, "JPEG", (1920, 1920))
+
+    if custom.is_file():
+        try:
+            return await asyncio.to_thread(encode, custom)
+        except OSError:
+            pass
+    cover_url = getattr(getattr(info, "cover", None), "url", None) or getattr(info, "cover_url", None)
+    if cover_url:
+        digest = hashlib.sha256(cover_url.encode()).hexdigest()[:20]
+        cached = directory / f"{source}-cover-{digest}.jpg"
+        try:
+            await get_pfm_img(cover_url, cached)
+            return await asyncio.to_thread(encode, cached)
+        except OSError:
+            return None
+    return None
 
 
 async def draw_info(
@@ -62,7 +98,7 @@ async def draw_info(
     if statistics.play_count == 0:
         raise NetworkError(f"此玩家尚未游玩过{GMN[mode]}模式")
 
-    visible_badges = (info.badges or [])[:8]
+    visible_badges = info.badges or []
     mapped_scores = [score for score in scores if score.beatmap]
     cover_paths = [map_path / str(score.beatmap.set_id) / "cover.jpg" for score in mapped_scores]
     cover_downloads = {}
@@ -81,19 +117,13 @@ async def draw_info(
         results = await asyncio.gather(
             asyncio.wait_for(_player_avatar_data_uri(info, source), timeout=3),
             asyncio.wait_for(_team_icon_data(info), timeout=3),
-            *(asyncio.wait_for(make_badge_cache_file(badge), timeout=3.5) for badge in visible_badges),
-            *(
-                asyncio.wait_for(
-                    ensure_osu_file(score.beatmap.set_id, score.beatmap.id, score.beatmap.checksum),
-                    timeout=5,
-                )
-                for score in mapped_scores
-                if _has_star_rating_mod(score)
-            ),
+            asyncio.wait_for(_profile_background(info, source), timeout=4),
+            asyncio.gather(*(_profile_stars(score, source) for score in mapped_scores)),
             *(asyncio.wait_for(get_pfm_img(url, cover_path), timeout=5) for cover_path, url in cover_downloads.items()),
+            *(asyncio.wait_for(make_badge_cache_file(badge), timeout=5) for badge in visible_badges),
             return_exceptions=True,
         )
-        return results[0], results[1]
+        return results[:4]
 
     resources_task = asyncio.create_task(prepare_resources())
     # 对比
@@ -133,7 +163,7 @@ async def draw_info(
             resources_task.cancel()
             await asyncio.gather(resources_task, return_exceptions=True)
             raise
-    avatar_data, team_data = await resources_task
+    avatar_data, team_data, background_data, ratings = await resources_task
     if user:
         n_crank = user.c_rank
         n_grank = user.g_rank
@@ -167,21 +197,6 @@ async def draw_info(
         n_a = gc.a
         n_play_time = statistics.play_time
         n_badge_count = len(info.badges) if info.badges else 0
-    # 获取背景
-    bg_path = user_cache_path / str(info.id) / "info.png"
-    if bg_path.exists():
-        try:
-            with open(bg_path, "rb") as image_file:
-                encoded_string = base64.b64encode(image_file.read()).decode("utf-8")
-
-            # 格式化为 CSS 接受的 data URI 格式
-            bg = f"data:image/png;base64,{encoded_string}"
-        except UnidentifiedImageError:
-            bg_path.unlink()
-            raise NetworkError("自定义背景图片读取错误，请重新上传！")
-    else:
-        # 无自定义背景时留空：随机图在深色面板下几乎不可见，且下载接口异常会卡住出图
-        bg = ""
     if day != 0 and user:
         day_delta = date.today() - user.date
         time = day_delta.days
@@ -220,20 +235,9 @@ async def draw_info(
     badge_count_change = _fmt_change(cur_badge, n_badge_count)
     badges = [Badge(**i.model_dump()) for i in info.badges] if info.badges else None
 
-    def build_best_play(score) -> DrawBestPlay | None:
-        if not score.beatmap:
-            return None
-        osu_file = map_path / str(score.beatmap.set_id) / f"{score.beatmap.id}.osu"
-        stars = score.beatmap.stars
-        if _has_star_rating_mod(score) and osu_file.exists():
-            try:
-                stars = cal_stars(score, str(osu_file.absolute()), source)
-            except Exception:
-                pass
+    def build_best_play(score, stars) -> DrawBestPlay:
         speed_changes = get_speed_change_labels(score.mods)
         mods = [mod.acronym for mod in score.mods]
-        if "NC" in mods and "DT" in mods:
-            mods.remove("DT")
         cover_url = (
             score.beatmapset.covers.list
             if score.beatmapset and score.beatmapset.covers
@@ -253,8 +257,7 @@ async def draw_info(
             ended_at=score.ended_at,
         )
 
-    prepared_plays = await asyncio.gather(*(asyncio.to_thread(build_best_play, score) for score in scores))
-    best_plays = [play for play in prepared_plays if play is not None]
+    best_plays = [build_best_play(score, rating) for score, rating in zip(mapped_scores, ratings)]
 
     rank_history = (info.rank_history or {}).get("data", [])
     draw_user = DrawUser(
@@ -293,7 +296,7 @@ async def draw_info(
     team_data = team_data if isinstance(team_data, str) else None
     draw_data = draw_user.model_dump(mode="json")
     draw_data["avatar_data"] = avatar_data
-    draw_data["background_data"] = bg or None
+    draw_data["background_data"] = background_data if isinstance(background_data, str) else None
     if draw_data.get("team"):
         draw_data["team"]["flag_data"] = team_data
     for badge_data, badge in zip(draw_data.get("badges") or [], visible_badges):

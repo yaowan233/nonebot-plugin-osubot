@@ -320,3 +320,31 @@ async def test_online_mp4_keeps_media_download_path(monkeypatch, tmp_path):
     assert await core_preview.render_with_core(123, "mp4") == output
     assert "osu_file" not in renderer.call_args.kwargs
     ensure.assert_not_awaited()
+
+
+async def test_legacy_preview_refreshes_local_osu_from_official_source(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    from types import SimpleNamespace
+
+    from httpx import Response
+
+    from nonebot_plugin_osubot import file
+    from nonebot_plugin_osubot.draw import core_preview, osu_preview
+
+    local_osu = tmp_path / "456" / "123.osu"
+    local_osu.parent.mkdir()
+    local_osu.write_text("old revision", encoding="utf-8")
+    monkeypatch.setattr(file, "map_path", tmp_path)
+    fetch = AsyncMock(return_value=Response(200, content=b"Mode:0\nnew revision"))
+    monkeypatch.setattr(file, "get_first_response", fetch)
+    monkeypatch.setattr(core_preview, "osu_api", AsyncMock(return_value={"status": "pending"}))
+
+    async def load_file(*args):
+        content = local_osu.read_text(encoding="utf-8")
+        assert content == "Mode:0\nnew revision"
+        return content, None
+
+    monkeypatch.setattr(osu_preview, "load_osu_file_and_setup_template", load_file)
+    monkeypatch.setattr(osu_preview, "_render_gif_chunk", AsyncMock(return_value=SimpleNamespace(data=b"gif")))
+
+    assert await osu_preview._legacy_draw_osu_preview(123, 456) == b"gif"
+    fetch.assert_awaited_once_with(["https://osu.ppy.sh/osu/123"])

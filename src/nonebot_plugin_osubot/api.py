@@ -13,7 +13,7 @@ from nonebot import get_plugin_config
 from httpx import HTTPError, Response, TimeoutException
 from typing_extensions import TypedDict
 
-from .network.manager import network_manager
+from .network.manager import image_network_manager, mirror_network_manager, network_manager
 from .network.scheduler import ApiQueueFull, OsuApiScheduler
 from .schema.beatmapsets import BeatmapSets
 from .utils import FGM, extract_user_id
@@ -46,12 +46,16 @@ api = "https://osu.ppy.sh/api/v2"
 cache = ExpiringDict(max_len=1, max_age_seconds=86400)
 # 谱面元信息变化极少，缓存 1 小时避免每次出图都重新请求
 map_cache = ExpiringDict(max_len=500, max_age_seconds=3600)
+# 只有查分可以读缓存。主动查询资料始终取最新值，并刷新对应的查分缓存。
+_score_profiles = ExpiringDict(max_len=128, max_age_seconds=15)
 # 谱面搜索结果短暂缓存，减少 AI 连续澄清/查询时重复访问官方 API。
 beatmap_search_cache = ExpiringDict(max_len=100, max_age_seconds=300)
 # 谱面集详情用于 bmap 绘图，短时缓存可避免同一谱面集连续查询重复等待 API。
 beatmapset_cache = ExpiringDict(max_len=256, max_age_seconds=300)
 _beatmapset_tasks: dict[int, asyncio.Task[BeatmapSets]] = {}
 _token_lock = asyncio.Lock()
+_auth_warmup: asyncio.Task[None] | None = None
+_AUTH_WARMUP_TIMEOUT = 5.0
 plugin_config = get_plugin_config(Config)
 
 key = plugin_config.osu_key
@@ -115,7 +119,8 @@ async def safe_async_get(
 
     async def operation() -> Response:
         client = await network_manager.get_client()
-        return await client.get(url, headers=headers, params=params)
+        # Interactive JSON reads can retry via the scheduler. Keep the longer timeout for file transfers.
+        return await client.get(url, headers=headers, params=params, timeout=8.0)
 
     try:
         return await osu_api_scheduler.request(operation)
@@ -128,9 +133,33 @@ async def safe_async_post(url, headers=None, data=None, json=None) -> Response |
     return await _direct_async_post(url, headers=headers, data=data, json=json)
 
 
+def start_osu_api_warmup() -> None:
+    global _auth_warmup
+    if not client_id or not key or cache.get("token"):
+        return
+    if _auth_warmup is None or _auth_warmup.done():
+        _auth_warmup = asyncio.create_task(_warm_up_auth())
+
+
+async def _warm_up_auth() -> None:
+    started = time.monotonic()
+    try:
+        # Share the normal token lock. Bound the wait for queries arriving during startup.
+        await asyncio.wait_for(get_headers(), timeout=_AUTH_WARMUP_TIMEOUT)
+    except Exception as exc:
+        logger.warning(f"osu! 启动预认证失败（{type(exc).__name__}），下次请求时重试")
+    else:
+        logger.info(f"osu! 启动预认证成功，耗时 {(time.monotonic() - started) * 1000:.0f} ms")
+
+
 async def close_osu_api_network() -> None:
+    global _auth_warmup
+    if _auth_warmup is not None:
+        _auth_warmup.cancel()
+        await asyncio.gather(_auth_warmup, return_exceptions=True)
+        _auth_warmup = None
     await osu_api_scheduler.close()
-    await network_manager.close()
+    await asyncio.gather(network_manager.close(), image_network_manager.close(), mirror_network_manager.close())
 
 
 # ===========================================================================
@@ -240,9 +269,13 @@ def _normalize_statistics(raw: dict | None) -> NewStatistics:
         perfect=pick("perfect", "count_geki", "ngeki"),
         good=pick("good", "count_katu", "nkatu"),
         large_tick_hit=pick("large_tick_hit"),
+        large_tick_miss=pick("large_tick_miss", "count_large_tick_miss"),
         small_tick_hit=pick("small_tick_hit"),
         small_tick_miss=pick("small_tick_miss", "count_small_tick_miss"),
         slider_tail_hit=pick("slider_tail_hit"),
+        large_bonus=pick("large_bonus"),
+        small_bonus=pick("small_bonus"),
+        ignore_hit=pick("ignore_hit"),
     )
 
 
@@ -256,10 +289,10 @@ def _first_value(*values):
     return next((value for value in values if value is not None), None)
 
 
-def _build_unified_beatmap(score: "NewScore", fallback_beatmap: dict | None = None) -> UnifiedBeatmap:
-    """从 g0v0 score 响应构造统一谱面信息，并用官网谱面数据补全缺失字段。"""
+def build_unified_beatmap(score: "NewScore | UnifiedScore", fallback_beatmap: dict | None = None) -> UnifiedBeatmap:
+    """使用官网谱面数据补全成绩中缺失的谱面字段。"""
     beatmap = score.beatmap
-    beatmapset = score.beatmapset
+    beatmapset = score.beatmapset or getattr(beatmap, "beatmapset", None)
     fallback_beatmap = fallback_beatmap or {}
     fallback_beatmapset = fallback_beatmap.get("beatmapset")
 
@@ -276,19 +309,28 @@ def _build_unified_beatmap(score: "NewScore", fallback_beatmap: dict | None = No
         _read_field(fallback_beatmapset, "id"),
     )
     if set_id is None:
-        raise NetworkError("g0v0 返回的谱面数据缺少 beatmapset_id")
+        raise NetworkError("谱面数据缺少 beatmapset_id")
 
     mode_int = beatmap_value("mode_int")
     if mode_int is None:
         mode_int = {"osu": 0, "taiko": 1, "fruits": 2, "mania": 3}.get(beatmap_value("mode"), 0)
     return UnifiedBeatmap(
-        id=score.beatmap_id,
+        id=getattr(score, "beatmap_id", None) or fallback_beatmap["id"],
         user_id=beatmap_value("user_id"),
         set_id=set_id,
         artist=beatmapset_value("artist") or "",
         title=beatmapset_value("title") or "",
         version=beatmap_value("version") or "",
         creator=beatmapset_value("creator") or "",
+        host_id=beatmapset_value("user_id"),
+        owners=beatmap_value("owners"),
+        tags=beatmapset_value("tags"),
+        title_unicode=beatmapset_value("title_unicode"),
+        artist_unicode=beatmapset_value("artist_unicode"),
+        source=beatmapset_value("source"),
+        genre_id=beatmapset_value("genre_id"),
+        language_id=beatmapset_value("language_id"),
+        aliases=beatmapset_value("aliases") or [],
         total_length=int(beatmap_value("total_length") or 0),
         mode=mode_int,
         bpm=beatmap_value("bpm"),
@@ -313,6 +355,8 @@ def _g0v0_scores_to_unified(scores: list["NewScore"], fallback_beatmap: dict | N
     return [
         UnifiedScore(
             score_id=i.id,
+            has_replay=i.has_replay,
+            maximum_statistics=i.maximum_statistics,
             user_id=i.user_id,
             mods=i.mods,
             ruleset_id=i.ruleset_id,
@@ -326,7 +370,7 @@ def _g0v0_scores_to_unified(scores: list["NewScore"], fallback_beatmap: dict | N
             passed=i.passed,
             pp=i.pp,
             score_version=get_score_version(i.legacy_score_id),
-            beatmap=_build_unified_beatmap(i, fallback_beatmap),
+            beatmap=build_unified_beatmap(i, fallback_beatmap),
             beatmapset=i.beatmapset,
         )
         for i in scores
@@ -419,6 +463,8 @@ async def fetch_score_batch(
     return [
         UnifiedScore(
             score_id=i.id,
+            has_replay=i.has_replay,
+            maximum_statistics=i.maximum_statistics,
             user_id=i.user_id,
             mods=i.mods,
             ruleset_id=i.ruleset_id,
@@ -431,32 +477,10 @@ async def fetch_score_batch(
             legacy_total_score=i.legacy_total_score,
             passed=i.passed,
             pp=i.pp,
+            weighted_pp=(i.weight or {}).get("pp"),
+            is_perfect_combo=i.is_perfect_combo,
             score_version=get_score_version(i.legacy_score_id),
-            beatmap=UnifiedBeatmap(
-                id=i.beatmap_id,
-                user_id=i.beatmap.user_id,
-                set_id=i.beatmapset.id,
-                artist=i.beatmapset.artist,
-                title=i.beatmapset.title,
-                version=i.beatmap.version,
-                creator=i.beatmapset.creator,
-                total_length=i.beatmap.total_length,
-                mode=i.beatmap.mode_int,
-                bpm=i.beatmap.bpm,
-                cs=i.beatmap.cs,
-                ar=i.beatmap.ar,
-                hp=i.beatmap.drain,
-                od=i.beatmap.accuracy,
-                stars=i.beatmap.difficulty_rating,
-                checksum=i.beatmap.checksum,
-                convert=i.beatmap.convert,
-                status=i.beatmap.status,
-                is_scoreable=i.beatmap.is_scoreable,
-                max_combo=i.beatmap.max_combo,
-                count_circles=i.beatmap.count_circles,
-                count_sliders=i.beatmap.count_sliders,
-                count_spinners=i.beatmap.count_spinners,
-            ),
+            beatmap=build_unified_beatmap(i),
             beatmapset=i.beatmapset,
         )
         for i in scores
@@ -525,7 +549,8 @@ async def _get_ppysb_user_scores(
             total_score=i.score,
             ended_at=datetime.strptime(i.play_time, "%Y-%m-%dT%H:%M:%S") + timedelta(hours=8),
             max_combo=i.max_combo,
-            passed=True,
+            passed=i.status != 0 and i.grade != "F",
+            elapsed_ms=i.time_elapsed,
             pp=i.pp,
             statistics=NewStatistics(
                 miss=i.nmiss,
@@ -635,12 +660,18 @@ async def get_user_info_data(
     source: str = "osu",
     *,
     update_snapshot: bool = True,
+    use_score_cache: bool = False,
 ) -> UnifiedUser:
     server = get_server(source)
     parsed_mode = server.parse_mode(mode)
+    if use_score_cache:
+        cached = _score_profiles.get((server.id, uid, parsed_mode.key))
+        if cached is not None:
+            return cached
     user = await server.get_user(uid, parsed_mode)
     if update_snapshot:
         await save_user_info_snapshot(user, mode, source)
+    _score_profiles[server.id, user.id, parsed_mode.key] = user
     return user
 
 
@@ -1466,15 +1497,18 @@ async def search_beatmapsets(query: str) -> list[dict]:
     return results
 
 
-async def get_map_bg(mapid, sid, bg_name) -> BytesIO | None:
-    res = await get_first_response(
-        [
-            f"https://catboy.best/preview/background/{mapid}",
-            f"https://osu.direct/api/media/background/{mapid}",
-            f"https://dl.sayobot.cn/beatmaps/files/{sid}/{bg_name}",
-        ],
-        timeout=10.0,
-    )
+async def get_map_bg(mapid, sid, bg_name, *, named_only: bool = False) -> BytesIO | None:
+    urls = []
+    if bg_name:
+        urls.append(f"https://dl.sayobot.cn/beatmaps/files/{sid}/{quote(bg_name, safe='')}")
+    if not named_only:
+        urls.extend(
+            [
+                f"https://osu.direct/api/media/background/{mapid}",
+                f"https://catboy.best/preview/background/{mapid}",
+            ]
+        )
+    res = await get_first_response(urls, timeout=10.0)
     if res:
         return BytesIO(res.content)
     return None
@@ -1490,8 +1524,6 @@ async def get_seasonal_bg() -> Optional[dict]:
 def _recommend_target(target: str | None) -> str:
     value = (target or "mixed").strip().lower()
     aliases = {
-        "farm": "farm",
-        "pp": "farm",
         "mixed": "mixed",
         "mix": "mixed",
         "all": "mixed",
@@ -1499,8 +1531,6 @@ def _recommend_target(target: str | None) -> str:
         "综合": "mixed",
         "总和": "mixed",
         "全部": "mixed",
-        "吃分": "farm",
-        "涨pp": "farm",
         "balanced": "balanced",
         "balance": "balanced",
         "normal": "balanced",
@@ -1624,6 +1654,9 @@ async def _poll_recommend_job(client, url, headers, job):
     raise NetworkError("推荐后台准备耗时过长，请稍后重试")
 
 
+_RECOMMEND_MOD_BITS = {"NM": 0, "HD": 8, "HR": 16, "DT": 64, "HT": 256, "HDDT": 72, "HDHR": 24, "EZ": 2, "EZDT": 66}
+
+
 async def get_recommend(uid, mode, target: str | None = "mixed", *, filters=None):
     import hashlib
     from .recommendation import personal_request
@@ -1631,12 +1664,14 @@ async def get_recommend(uid, mode, target: str | None = "mixed", *, filters=None
 
     mode_map = {"0": "osu", "1": "taiko", "2": "fruits", "3": "mania"}
     mode_str = str(mode) if str(mode) in mode_map.values() else mode_map.get(str(mode), "osu")
+    target_str = _recommend_target(target)
+    result_limit = 50 if target_str in {"mixed", "balanced"} else plugin_config.osu_recommend_result_limit
     request = personal_request(
         uid,
         mode_str,
-        _recommend_target(target),
+        target_str,
         plugin_config.osu_recommend_candidate_limit,
-        plugin_config.osu_recommend_result_limit,
+        result_limit,
         filters,
     )
     identity = {
@@ -1647,26 +1682,16 @@ async def get_recommend(uid, mode, target: str | None = "mixed", *, filters=None
     key = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
     return await response_cache.get(
         key,
-        lambda: _get_recommend_uncached(uid, mode, target, filters=filters),
+        lambda: _get_recommend_uncached(request, target_str),
         plugin_config.osu_recommend_cache_ttl,
     )
 
 
-async def _get_recommend_uncached(uid, mode, target: str | None = "mixed", *, filters=None):
-    from .recommendation import personal_request, prediction_display
+async def _get_recommend_uncached(request: dict, target_str: str):
+    from .recommendation import prediction_display
 
-    mode_map = {"0": "osu", "1": "taiko", "2": "fruits", "3": "mania"}
-    mode_str = str(mode) if str(mode) in mode_map.values() else mode_map.get(str(mode), "osu")
-    target_str = _recommend_target(target)
+    mode_str = request["mode"]
     base_url = plugin_config.osu_recommend_api.rstrip("/")
-    request = personal_request(
-        uid,
-        mode_str,
-        target_str,
-        plugin_config.osu_recommend_candidate_limit,
-        plugin_config.osu_recommend_result_limit,
-        filters,
-    )
     res = await _request_recommend(
         f"{base_url}/recommend/personal/jobs",
         params=request,
@@ -1675,8 +1700,14 @@ async def _get_recommend_uncached(uid, mode, target: str | None = "mixed", *, fi
         raise NetworkError(f"推荐服务返回 {res.status_code}: {res.text[:120]}")
 
     data = res.json()
-    items = data.get("items", [])
-    section_items = [item for section in data.get("sections", []) or [] for item in section.get("items", []) or []]
+
+    # Older responses can still include a separate farm section alongside the requested recommendations.
+    def active_items(group: dict) -> list[dict]:
+        return [item for item in group.get("items") or [] if item.get("target") != "farm"]
+
+    items = active_items(data)
+    groups = [section for section in data.get("sections") or [] if section.get("key") != "farm"]
+    section_items = [item for section in groups for item in active_items(section)]
     beatmapset_ids = await _get_recommend_beatmapset_ids(items + section_items)
 
     def convert_item(item: dict) -> dict:
@@ -1687,16 +1718,16 @@ async def _get_recommend_uncached(uid, mode, target: str | None = "mixed", *, fi
         display_title = f"{artist} - {title} [{version}]" if artist else f"{title} [{version}]"
         return {
             "map_id": map_id,
-            "mod": item.get(
-                "mod_int",
-                {"NM": 0, "HD": 8, "HR": 16, "DT": 64, "HT": 256, "HDDT": 72, "HDHR": 24}.get(item.get("mods"), 0),
-            ),
+            "mod": item.get("mod_int", _RECOMMEND_MOD_BITS.get(item.get("mods"), 0)),
             "mod_str": item.get("mods") or "NM",
             "stars": item.get("stars", 0.0),
             "pred_pp": item.get("pred_pp", 0.0),
             "pred_acc": item.get("pred_acc", 0.0),
             "final_score": item.get("ranking_score", 0.0),
             "title": display_title,
+            "song_title": title,
+            "artist": artist,
+            "version": version,
             "beatmapset_id": item.get("beatmapset_id") or beatmapset_ids.get(map_id) or 0,
             "url": item.get("url"),
             "evidence_count": item.get("evidence_count"),
@@ -1713,12 +1744,12 @@ async def _get_recommend_uncached(uid, mode, target: str | None = "mixed", *, fi
         {
             "key": section.get("key", ""),
             "title": section.get("title", ""),
-            "items": [convert_item(item) for item in section.get("items", []) or []],
+            "items": [convert_item(item) for item in active_items(section)],
         }
-        for section in data.get("sections", []) or []
+        for section in groups
     ]
     return RecommendData(
-        player_id=data.get("player_id", uid),
+        player_id=data.get("player_id", request["player_id"]),
         mode=data.get("mode", mode_str),
         target=data.get("target", target_str),
         recommendations=recommendations,

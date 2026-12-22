@@ -32,6 +32,7 @@ async def test_user_info_query_refreshes_official_mode_snapshot(after_nonebot_in
     mode = PlayMode.parse("mania")
     user = SimpleNamespace(id=42)
     server = SimpleNamespace(
+        id="osu",
         parse_mode=lambda value: mode,
         supports=lambda feature, parsed_mode: feature is ServerFeature.OFFICIAL_SNAPSHOTS and parsed_mode == mode,
         get_user=AsyncMock(return_value=user),
@@ -135,3 +136,18 @@ async def test_scheduled_info_update_uses_background_priority(after_nonebot_init
         await plugin.update_info()
 
     assert priorities == [([1, 2, 3], RequestPriority.BACKGROUND)]
+
+
+@pytest.mark.asyncio
+async def test_fresh_profile_replaces_only_its_own_score_card_cache(monkeypatch):
+    from nonebot_plugin_osubot import api
+
+    monkeypatch.setattr(api, "_score_profiles", {})
+    profile = AsyncMock(side_effect=[SimpleNamespace(id=51, username=name) for name in ("old", "new")])
+    monkeypatch.setattr(api.get_server("osu"), "get_user", profile)
+    monkeypatch.setattr(api, "save_user_info_snapshot", AsyncMock())
+    assert (await api.get_user_info_data(51, "osu", use_score_cache=True)).username == "old"
+    fresh = await api.get_user_info_data(51, "osu", update_snapshot=False)
+    assert fresh.username == "new"
+    assert await api.get_user_info_data(51, "osu", use_score_cache=True) is fresh
+    assert profile.await_count == 2

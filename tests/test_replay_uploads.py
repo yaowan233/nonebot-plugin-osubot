@@ -231,6 +231,28 @@ async def test_file_rule_ignores_unrelated_notices_and_ordinary_resources(upload
     assert state["replay_attachments"][0].name == "map.osu"
 
 
+async def test_upload_notice_and_group_messages_share_the_replay_beatmap(tmp_path):
+    from nonebot_plugin_osubot.draw.replay import ReplayPreview
+    from nonebot_plugin_osubot.matcher.map_context import resolve_map_id
+    from nonebot_plugin_osubot.matcher.replay_upload import replay_result_message
+
+    notice = GroupUploadNoticeEvent(
+        time=1,
+        self_id=1,
+        post_type="notice",
+        notice_type="group_upload",
+        user_id=2,
+        group_id=3,
+        file={"name": "play.osr", "id": "file-id", "size": 100, "busid": 102},
+    )
+    output = tmp_path / "preview.png"
+    output.write_bytes(b"png")
+    replay_result_message(ReplayPreview(output, {}, {"meta-data": {"beatmap-id": 123}}), notice)
+    assert await resolve_map_id(fake_group_message_event_v11(group_id=3, self_id=1)) == "123"
+    assert await resolve_map_id(fake_group_message_event_v11(group_id=3, self_id=2)) == "123"
+    assert await resolve_map_id(fake_group_message_event_v11(group_id=4, self_id=1)) is None
+
+
 async def test_one_group_upload_is_handled_once_across_notice_message_and_balanced_bots(uploads, monkeypatch):
     from nonebot_plugin_osubot.matcher.replay_upload import accept_replay_attachments
 

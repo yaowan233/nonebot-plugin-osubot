@@ -1,11 +1,11 @@
 import datetime
 
-from nonebot import on_command
 from nonebot.typing import T_State
 from nonebot_plugin_alconna import UniMessage
 from nonebot_plugin_orm import get_session
 from sqlalchemy import select
 
+from .registration import osu_command
 from ..api import get_server
 from ..server import ServerFeature
 from ..utils import NGM
@@ -14,7 +14,7 @@ from ..database import InfoData, UserData
 from ..draw.echarts import draw_history_plot
 from ..history_data import merge_osutrack_history
 
-history = on_command("history", aliases={"hs"}, priority=11, block=True)
+history = osu_command("history", aliases={"hs"})
 
 
 @history.handle(parameterless=[split_msg()])

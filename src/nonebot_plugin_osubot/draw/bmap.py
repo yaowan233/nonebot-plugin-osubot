@@ -1,19 +1,26 @@
 import asyncio
 import base64
 from io import BytesIO
-from pathlib import Path
+from collections import Counter
 
 from ..api import get_beatmapsets_info
 from ..exceptions import NetworkError
 from ..file import user_cache_path
 from ..schema.beatmap import Gds
-from .map import draw_map_info
+from ..schema.beatmapsets import BeatmapSets, BidData
+from .map import (
+    GENRE_NAMES,
+    LANGUAGE_NAMES,
+    _nominations_text,
+    _rating_payload,
+    _related_user_names,
+    draw_map_info,
+)
 from .map_render import duration_text, remote_image_data_uri, beatmap_background_data_uri
 from .map_svg import render_bmap_svg
 from .svg_render import thumbnail_data_uri
 
 
-TEMPLATE_PATH = Path(__file__).parent / "bmap_templates"
 RANKED_STATUS = {
     -2: "graveyard",
     -1: "wip",
@@ -51,69 +58,117 @@ async def _avatar_data_uri(user_id: int) -> str:
                 max_height=64,
                 quality=84,
             )
-        return result
+        return ""
     except Exception:
-        return f"https://a.ppy.sh/{user_id}"
-
-
-async def render_map_template(_template_path, payload, _element_id, _viewport_height):
-    """Compatibility seam for payload tests; runtime rendering is native SVG."""
-    return await render_bmap_svg(payload)
+        return ""
 
 
 def _has_different_owners(owner_groups: list[list[Gds]]) -> bool:
     return len({tuple(sorted(owner.id for owner in owners)) for owners in owner_groups}) > 1
 
 
+def _set_tags(beatmapset: BeatmapSets) -> list[str]:
+    """Rank patterns by the votes on all difficulties in the set."""
+    names = {
+        tag["id"]: tag["name"].split("/", 1)[-1]
+        for tag in beatmapset.related_tags or []
+        if tag.get("name") and "id" in tag
+    }
+    totals: Counter[str] = Counter()
+    for item in beatmapset.beatmaps:
+        for vote in item.top_tag_ids or []:
+            name = names.get(vote.get("tag_id"))
+            if name and vote.get("count"):
+                totals[name] += vote["count"]
+    return [name for name, _ in totals.most_common(8)]
+
+
+def _nomination_progress(beatmapset: BeatmapSets) -> tuple[int, int] | None:
+    # Historical ranked maps can have nominators even when their current count has reset.
+    if beatmapset.ranked not in (-1, 0, 3):
+        return None
+    summary = beatmapset.nominations_summary or {}
+    quotas = summary.get("required_meta") or {}
+    required = summary.get("required")
+    if required is None and quotas.get("main_ruleset"):
+        modes = {item.mode_int for item in beatmapset.beatmaps}
+        required = quotas["main_ruleset"] + (len(modes) - 1) * (quotas.get("non_main_ruleset") or 0)
+    current = summary.get("current")
+    if current is None or not required:
+        return None
+    return current, required
+
+
+def _difficulty_owners(item: BidData, host_id: int, usernames: dict[int, str]) -> list[Gds]:
+    if item.owners:
+        return item.owners
+    user_id = item.user_id or host_id
+    return [Gds(id=user_id, username=usernames.get(user_id) or f"UID {user_id}")]
+
+
 async def draw_bmap_info(mapid: int) -> BytesIO:
     beatmapset = await get_beatmapsets_info(mapid)
-    difficulties = sorted(beatmapset.beatmaps, key=lambda item: item.difficulty_rating)
+    difficulties = sorted(beatmapset.beatmaps, key=lambda item: (item.mode_int, item.difficulty_rating))
     if not difficulties:
         raise NetworkError("谱面组中没有可展示的难度")
     if len(difficulties) == 1:
         return await draw_map_info(difficulties[0].id, [])
 
-    visible_difficulties = difficulties[:20]
-    difficulty_owners = [
-        item.owners or [Gds(id=item.user_id or beatmapset.user_id, username=beatmapset.creator)]
-        for item in visible_difficulties
-    ]
-    show_difficulty_owners = _has_different_owners(difficulty_owners)
-    avatar_ids = {beatmapset.user_id}
-    if show_difficulty_owners:
-        avatar_ids.update(owner.id for owners in difficulty_owners for owner in owners)
-    cover_task = asyncio.create_task(
+    details = beatmapset.model_dump(exclude={"beatmaps"})
+    host_id = beatmapset.user_id
+    names = _related_user_names(details)
+    names.update({o.id: o.username for item in difficulties for o in item.owners or [] if o.username})
+    names.setdefault(host_id, beatmapset.creator)
+    owners = [_difficulty_owners(item, host_id, names) for item in difficulties]
+    show_owners = _has_different_owners(owners) or {o.id for o in owners[0]} != {host_id}
+    avatar_ids = {host_id}
+    if show_owners:
+        avatar_ids.update(o.id for group in owners for o in group[:3])
+    user_ids = sorted(avatar_ids)
+    cover, *avatars = await asyncio.gather(
         beatmap_background_data_uri(
-            difficulties[0].id,
+            min(difficulties, key=lambda item: item.difficulty_rating).id,
             beatmapset.id,
             f"https://assets.ppy.sh/beatmaps/{beatmapset.id}/covers/cover@2x.jpg",
-        )
+        ),
+        *(_avatar_data_uri(user_id) for user_id in user_ids),
     )
-    ordered_avatar_ids = sorted(avatar_ids)
-    avatar_results = await asyncio.gather(*(_avatar_data_uri(user_id) for user_id in ordered_avatar_ids))
-    avatars = dict(zip(ordered_avatar_ids, avatar_results))
-    cover = await cover_task
-    avatar = avatars[beatmapset.user_id]
+    portraits = dict(zip(user_ids, avatars))
+    rating, votes, distribution = _rating_payload(details)
     payload = {
         "set": {
             "id": beatmapset.id,
             "title": beatmapset.title,
+            "title_unicode": beatmapset.title_unicode,
             "artist": beatmapset.artist,
-            "creator": beatmapset.creator,
+            "artist_unicode": beatmapset.artist_unicode,
+            "creator": names[host_id],
             "source": beatmapset.source,
+            "genre": GENRE_NAMES.get(beatmapset.genre_id, "其他"),
+            "language": LANGUAGE_NAMES.get(beatmapset.language_id, "其他"),
             "bpm": beatmapset.bpm,
             "status": RANKED_STATUS.get(beatmapset.ranked, str(beatmapset.ranked)),
-            "ranked_date": (beatmapset.ranked_date or "")[:10].replace("-", ".") or "未上架",
+            "ranked_date": (beatmapset.ranked_date or "")[:10].replace("-", "."),
+            "last_updated": beatmapset.last_updated[:10].replace("-", "."),
             "favourites": beatmapset.favourite_count,
             "tags": beatmapset.tags,
-            "plays": sum(item.playcount for item in difficulties),
+            "community_tags": _set_tags(beatmapset),
+            "rating": rating,
+            "rating_votes": votes,
+            "rating_distribution": distribution,
+            "nominations": _nominations_text(details) if beatmapset.current_nominations else "",
+            "nomination_progress": _nomination_progress(beatmapset),
+            "hype": beatmapset.hype,
+            "packs": beatmapset.pack_tags or [],
+            "plays": beatmapset.play_count
+            if beatmapset.play_count is not None
+            else sum(d.playcount for d in difficulties),
             "passes": sum(item.passcount for item in difficulties),
-            "cover": cover,
-            "avatar": avatar,
+            "cover": cover if cover and cover.startswith("data:") else "",
+            "avatar": portraits[host_id],
             "duration": duration_text(max(item.total_length for item in difficulties)),
         },
-        "difficulty_count": len(difficulties),
-        "show_difficulty_owners": show_difficulty_owners,
+        "show_difficulty_owners": show_owners,
         "difficulties": [
             {
                 "id": item.id,
@@ -121,29 +176,20 @@ async def draw_bmap_info(mapid: int) -> BytesIO:
                 "mode": item.mode_int,
                 "stars": item.difficulty_rating,
                 "length": duration_text(item.total_length),
-                "combo": item.max_combo or 0,
+                "combo": item.max_combo,
                 "cs": item.cs,
                 "ar": item.ar,
                 "od": item.accuracy,
                 "hp": item.drain,
+                "circles": item.count_circles,
+                "sliders": item.count_sliders,
                 "plays": item.playcount,
                 "passes": item.passcount,
-                "owners": (
-                    [
-                        {
-                            "id": owner.id,
-                            "username": owner.username,
-                            "avatar": avatars[owner.id],
-                        }
-                        for owner in owners
-                    ]
-                    if show_difficulty_owners
-                    else []
-                ),
+                "owners": [{"id": o.id, "username": o.username, "avatar": portraits.get(o.id)} for o in group]
+                if show_owners
+                else [],
             }
-            for item, owners in zip(visible_difficulties, difficulty_owners)
+            for item, group in zip(difficulties, owners)
         ],
     }
-    visible_count = min(len(difficulties), 20)
-    viewport_height = 1000 + max(0, visible_count - 9) * 65
-    return await render_map_template(TEMPLATE_PATH, payload, "bmap-refined", viewport_height)
+    return await render_bmap_svg(payload)

@@ -2,14 +2,16 @@
 
 Bot 使用 `POST /recommend/personal/jobs` 提交后台任务，再通过同路径加 `/{job_id}` 查询状态，
 与推荐网页复用算法，不再要求一次 HTTP 请求等待整个计算，也不走旧版混合推荐接口。
-`/推荐`、`/推荐 综合` 映射为 balanced；吃分、进阶、风格仍分别使用 farm、peak、style。
-默认 500 个精算候选、20 张图片结果；Mania 不限制键数，CTB 和太鼓允许转谱，其他模式排除转谱。AI 可用 `filters.include_converts=false` 显式排除转谱。
+`/推荐` 和 `/推荐 综合` 使用 balanced，`/推荐 高难` 使用 peak，`/推荐 风格` 使用 style。
+默认精算 500 个候选。四个模式的均衡推荐默认最多返回 50 张谱面，高难和风格推荐默认最多返回 20 张。
+可用 `filters.result_limit` 指定本次的结果数。Mania 默认不限键数。CTB 和太鼓默认包含转谱，AI 可用 `filters.include_converts=false` 排除转谱。
+CTB 均衡推荐会额外考虑 EZ 和 EZDT。这两种组合仅适用于 CTB，指定 `filters.mods` 时以指定的组合为准。
 
 运行 Bot 前，在部署环境设置：
 
 - `OSU_RECOMMEND_API`：新版推荐后端地址；同一局域网可用 `http://192.168.6.136:8000`，公网 Bot 需配置可达地址。
 - `OSU_RECOMMEND_API_TOKEN`：与后端 `RECOMMENDER_API_TOKEN` 一致，仅存放于私有环境配置。
-- `OSU_RECOMMEND_CANDIDATE_LIMIT=500`、`OSU_RECOMMEND_RESULT_LIMIT=20` 可覆盖默认值。
+- `OSU_RECOMMEND_CANDIDATE_LIMIT` 控制精算候选数，`OSU_RECOMMEND_RESULT_LIMIT` 控制高难和风格推荐的结果数。
 
 卡片右侧分别显示谱面 PP、ACC 和 `+xx.xx pp` 总 PP 收益。
 CTB/Mania/太鼓使用服务返回的练习目标 PP 与目标 ACC，不把单次预测混成练习目标。
@@ -49,7 +51,7 @@ AI 不猜测“少一点”等模糊要求的数值阈值；无结果时先询�
 - Bot/AI 共用 120 秒的成功结果缓存（最多 64 组），同用户、目标、完整筛选和后端鉴权配置相同时复用。
   `OSU_RECOMMEND_CACHE_TTL=0` 可禁用结果缓存；BP 或模型更新后最多有该 TTL 的旧结果窗口。
 - 相同的并发查询合并成一次后端计算；一个调用方取消不会取消其他人的请求。最多同时挂起 8 组不同查询。
-- 错误和空结果不保存；修改筛选不命中旧结果，不减少 500 个精算候选或 20 张默认结果。
+- 缓存仅保存成功且非空的结果。修改筛选后会按新条件重新计算。
 - 头像和封面并发等待最多 6 秒（`OSU_RECOMMEND_ASSET_TIMEOUT`），慢资源改用占位图；
   HTTP 504 与客户端读取超时不自动连续重算三次。
 - 首次、缓存过期或新筛选仍需后端计算。上述改动主要减少重复计算和出图附加等待，

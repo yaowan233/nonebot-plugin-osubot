@@ -11,6 +11,7 @@ from nonebot.log import logger
 from .schema import Badge
 from .exceptions import NetworkError
 from .network import auto_retry
+from .network.manager import image_network_manager
 from .api import safe_async_get
 from .network.first_response import get_first_response
 
@@ -25,7 +26,8 @@ api_ls = [
     "https://catboy.best/d/",
 ]
 osu_download_semaphore = asyncio.Semaphore(5)
-image_download_semaphore = asyncio.Semaphore(5)
+# 资料图会同时加载十张 BP 封面和多枚徽章，仍对全进程的图片下载统一限流。
+image_download_semaphore = asyncio.Semaphore(10)
 
 map_path.mkdir(parents=True, exist_ok=True)
 user_cache_path.mkdir(parents=True, exist_ok=True)
@@ -99,12 +101,14 @@ def osu_file_matches_checksum(path: Path, checksum: str | None) -> bool:
 
 
 @auto_retry
-async def download_osu(set_id, map_id, checksum: str | None = None):
+async def download_osu(set_id, map_id, checksum: str | None = None, *, official_only: bool = False):
     url = [
         f"https://osu.ppy.sh/osu/{map_id}",
         f"https://osu.direct/api/osu/{map_id}",
         f"https://catboy.best/osu/{map_id}",
     ]
+    if official_only:
+        url = url[:1]
     logger.info(f"开始下载谱面: <{map_id}>")
     async with osu_download_semaphore:
         if req := await get_first_response(url):
@@ -132,7 +136,7 @@ async def download_osu(set_id, map_id, checksum: str | None = None):
                 temporary.unlink(missing_ok=True)
             return filepath
         else:
-            raise Exception("下载出错，请稍后再试")
+            raise NetworkError("下载出错，请稍后再试")
 
 
 async def ensure_osu_file(set_id, map_id, checksum: str | None = None) -> Path:
@@ -148,11 +152,17 @@ async def ensure_osu_file(set_id, map_id, checksum: str | None = None) -> Path:
     return downloaded
 
 
-async def get_projectimg(url: str) -> BytesIO:
+@auto_retry
+async def _get_image(url: str):
+    return await image_network_manager.get(url)
+
+
+async def get_projectimg(url: str, *, timeout: float | None = None) -> BytesIO:
     if "avatar-guest.png" in url:
         url = "https://osu.ppy.sh/images/layout/avatar-guest.png"
     async with image_download_semaphore:
-        req = await safe_async_get(url)
+        # 排队等待空位不占用单次传输的超时额度。
+        req = await asyncio.wait_for(_get_image(url), timeout=timeout)
     if not req or req.status_code >= 400:
         raise Exception("图片下载失败")
     data = req.read()
@@ -167,7 +177,7 @@ async def get_pfm_img(url: str, cache_path: Path) -> BytesIO:
         with cache_path.open("rb") as f:
             return BytesIO(f.read())
     async with image_download_semaphore:
-        req = await safe_async_get(url)
+        req = await _get_image(url)
     if not req or req.status_code >= 400:
         return BytesIO()
     image_data = req.content
@@ -193,7 +203,7 @@ async def make_badge_cache_file(badge: Badge):
     path = badge_cache_file(badge)
     if path.exists():
         return path
-    badge_icon = await asyncio.wait_for(get_projectimg(badge.image_url), timeout=3)
+    badge_icon = await get_projectimg(badge.image_url, timeout=3)
     task_id = id(asyncio.current_task())
     temporary = path.with_name(f".{path.name}.{task_id}.tmp")
     try:
