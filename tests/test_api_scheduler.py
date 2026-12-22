@@ -1,4 +1,5 @@
 import asyncio
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -286,6 +287,110 @@ async def test_safe_async_get_schedules_only_official_api_requests(monkeypatch):
 
     assert scheduled == [True]
     assert direct == ["https://osekai.net/medals/api/public/get_medal.php"]
+
+
+@pytest.fixture
+def startup_api(monkeypatch):
+    from nonebot_plugin_osubot import api
+
+    monkeypatch.setattr(api, "client_id", 1)
+    monkeypatch.setattr(api, "key", "test")
+    monkeypatch.setattr(api, "cache", {})
+    monkeypatch.setattr(api, "_auth_warmup", None)
+    monkeypatch.setattr(api, "_token_lock", asyncio.Lock())
+    return api
+
+
+async def test_startup_auth_is_nonblocking_and_shared_with_first_queries(monkeypatch, startup_api):
+    import nonebot_plugin_osubot as plugin
+    from nonebot_plugin_osubot import pp
+    from nonebot_plugin_osubot.draw import svg_render
+
+    api = startup_api
+    monkeypatch.setattr(pp, "warm_up_pp_calculator", AsyncMock())
+    monkeypatch.setattr(svg_render, "warm_up_native_renderer", AsyncMock())
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def renew():
+        started.set()
+        await release.wait()
+        api.cache["token"] = "ready"
+
+    refresh = AsyncMock(side_effect=renew)
+    monkeypatch.setattr(api, "renew_token", refresh)
+    try:
+        await asyncio.wait_for(plugin._warm_up_resources(), timeout=0.5)
+        await asyncio.wait_for(started.wait(), timeout=0.5)
+        warmup = api._auth_warmup
+        api.start_osu_api_warmup()
+        assert api._auth_warmup is warmup
+        queries = [asyncio.create_task(api.get_headers()) for _ in range(3)]
+        await asyncio.sleep(0)
+    finally:
+        release.set()
+    headers = await asyncio.gather(*queries)
+    await warmup
+    assert all(h["Authorization"] == "Bearer ready" for h in headers)
+    assert (await api.get_headers())["Authorization"] == "Bearer ready"
+    refresh.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    ("client", "key", "cache"), [(None, "test", {}), (1, None, {}), (1, "test", {"token": "ready"})]
+)
+async def test_startup_auth_skips_missing_credentials_and_cached_tokens(monkeypatch, client, key, cache):
+    from nonebot_plugin_osubot import api
+
+    monkeypatch.setattr(api, "client_id", client)
+    monkeypatch.setattr(api, "key", key)
+    monkeypatch.setattr(api, "cache", cache)
+    monkeypatch.setattr(api, "_auth_warmup", None)
+    api.start_osu_api_warmup()
+    assert api._auth_warmup is None
+
+
+@pytest.mark.parametrize("stall", [False, True])
+async def test_startup_auth_failure_releases_lock_for_normal_retry(monkeypatch, startup_api, stall):
+    api = startup_api
+    monkeypatch.setattr(api, "_AUTH_WARMUP_TIMEOUT", 0.05)
+
+    async def fail():
+        if stall:
+            await asyncio.Event().wait()
+        raise httpx.ConnectError("offline")
+
+    monkeypatch.setattr(api, "renew_token", fail)
+    api.start_osu_api_warmup()
+    await asyncio.wait_for(api._auth_warmup, timeout=0.5)
+    assert not api.cache
+
+    async def retry():
+        api.cache["token"] = "retry"
+
+    monkeypatch.setattr(api, "renew_token", retry)
+    headers = await asyncio.wait_for(api.get_headers(), timeout=0.5)
+    assert headers["Authorization"] == "Bearer retry"
+
+
+async def test_shutdown_cancels_inflight_startup_auth(monkeypatch, startup_api):
+    api = startup_api
+    started = asyncio.Event()
+
+    async def stalled():
+        started.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(api, "renew_token", stalled)
+    for pool in (api.osu_api_scheduler, api.network_manager, api.image_network_manager, api.mirror_network_manager):
+        monkeypatch.setattr(pool, "close", AsyncMock())
+    api.start_osu_api_warmup()
+    await asyncio.wait_for(started.wait(), timeout=0.5)
+    task = api._auth_warmup
+    await asyncio.wait_for(api.close_osu_api_network(), timeout=0.5)
+    assert task.cancelled()
+    assert api._auth_warmup is None
+    assert not api._token_lock.locked()
 
 
 @pytest.mark.asyncio

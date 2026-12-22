@@ -55,7 +55,7 @@ from sqlalchemy import select
 from .config import Config
 from .matcher import *  # noqa
 from .info import update_users_info
-from .api import close_osu_api_network
+from .api import close_osu_api_network, start_osu_api_warmup
 from .draw.browser import close_persistent_pages
 from .database.models import UserData
 from .network.scheduler import RequestPriority, osu_api_priority
@@ -124,11 +124,12 @@ async def update_score_history():
 
 
 @driver.on_startup
-async def _warm_up_pp_calculator():
-    # 后台预热，不阻塞启动；首次 pp 计算和原生出图都有初始化开销
+async def _warm_up_resources():
+    # 认证、PP 计算和原生出图在后台并行预热，避免阻塞机器人启动。
     from .draw.svg_render import warm_up_native_renderer
     from .pp import warm_up_pp_calculator
 
+    start_osu_api_warmup()
     asyncio.create_task(warm_up_pp_calculator())
     asyncio.create_task(warm_up_native_renderer())
 

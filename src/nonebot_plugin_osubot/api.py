@@ -54,6 +54,8 @@ beatmap_search_cache = ExpiringDict(max_len=100, max_age_seconds=300)
 beatmapset_cache = ExpiringDict(max_len=256, max_age_seconds=300)
 _beatmapset_tasks: dict[int, asyncio.Task[BeatmapSets]] = {}
 _token_lock = asyncio.Lock()
+_auth_warmup: asyncio.Task[None] | None = None
+_AUTH_WARMUP_TIMEOUT = 5.0
 plugin_config = get_plugin_config(Config)
 
 key = plugin_config.osu_key
@@ -131,7 +133,31 @@ async def safe_async_post(url, headers=None, data=None, json=None) -> Response |
     return await _direct_async_post(url, headers=headers, data=data, json=json)
 
 
+def start_osu_api_warmup() -> None:
+    global _auth_warmup
+    if not client_id or not key or cache.get("token"):
+        return
+    if _auth_warmup is None or _auth_warmup.done():
+        _auth_warmup = asyncio.create_task(_warm_up_auth())
+
+
+async def _warm_up_auth() -> None:
+    started = time.monotonic()
+    try:
+        # Share the normal token lock. Bound the wait for queries arriving during startup.
+        await asyncio.wait_for(get_headers(), timeout=_AUTH_WARMUP_TIMEOUT)
+    except Exception as exc:
+        logger.warning(f"osu! 启动预认证失败（{type(exc).__name__}），下次请求时重试")
+    else:
+        logger.info(f"osu! 启动预认证成功，耗时 {(time.monotonic() - started) * 1000:.0f} ms")
+
+
 async def close_osu_api_network() -> None:
+    global _auth_warmup
+    if _auth_warmup is not None:
+        _auth_warmup.cancel()
+        await asyncio.gather(_auth_warmup, return_exceptions=True)
+        _auth_warmup = None
     await osu_api_scheduler.close()
     await asyncio.gather(network_manager.close(), image_network_manager.close(), mirror_network_manager.close())
 
