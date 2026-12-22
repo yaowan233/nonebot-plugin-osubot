@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
+import hashlib
 from io import BytesIO
+from weakref import WeakValueDictionary
+
+from expiringdict import ExpiringDict
 
 from .player_card import COUNTRIES, MUTED, flag_uri, frame, grade, line, masthead, mods_row, photo, rank_text, star
 from .svg_components import grade_letters, image, number, text
@@ -451,6 +456,22 @@ def build_score_svg(data: dict) -> str:
     return _score_layout(data)[0]
 
 
+# Reuse only byte-identical render inputs, after all score and profile lookups.
+# Keep at most 24 MiB of encoded images and no references to source artwork.
+_score_jpegs = ExpiringDict(max_len=24, max_age_seconds=180)
+_render_locks: WeakValueDictionary[tuple, asyncio.Lock] = WeakValueDictionary()
+
+
 async def render_score_svg(data: dict) -> BytesIO:
     svg, height = _score_layout(data)
-    return await render_svg_jpeg_async(svg, width=WIDTH, height=height, background_data_uri=data.get("cover") or None)
+    cover = data.get("cover") or None
+    # The cover is composited separately and isn't part of the SVG.
+    key = (hashlib.sha256(svg.encode()).digest(), hashlib.sha256((cover or "").encode()).digest(), WIDTH, height)
+    async with _render_locks.setdefault(key, asyncio.Lock()):
+        jpeg = _score_jpegs.get(key)
+        if jpeg is None:
+            result = await render_svg_jpeg_async(svg, width=WIDTH, height=height, background_data_uri=cover)
+            jpeg = result.getvalue()
+            if len(jpeg) <= 1024 * 1024:
+                _score_jpegs[key] = jpeg
+        return BytesIO(jpeg)

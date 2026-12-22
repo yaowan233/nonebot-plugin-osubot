@@ -1,3 +1,4 @@
+import asyncio
 import statistics
 import time
 import xml.etree.ElementTree as ElementTree
@@ -166,6 +167,49 @@ async def test_native_score_renderer_preserves_text_and_bundled_images():
         assert image.crop((55, 300, 110, 360)).getchannel("G").getextrema()[1] > 140
 
 
+@pytest.mark.asyncio
+async def test_score_reuses_only_identical_renders_with_independent_streams(monkeypatch):
+    from nonebot_plugin_osubot.draw import score_svg
+
+    monkeypatch.setattr(score_svg, "_score_jpegs", {})
+    calls = []
+
+    async def render(svg, **kwargs):
+        calls.append((svg, kwargs["background_data_uri"]))
+        await asyncio.sleep(0)
+        return BytesIO(str(len(calls)).encode())
+
+    monkeypatch.setattr(score_svg, "render_svg_jpeg_async", render)
+    data = {"title": "Cache test", "global_rank": 25, "dimensions": [], "cover": "cover-A"}
+    first, second = await asyncio.gather(score_svg.render_score_svg(data), score_svg.render_score_svg(data))
+    assert first.read() == b"1"
+    first.close()
+    assert second.read() == b"1"
+    assert (await score_svg.render_score_svg(dict(data))).read() == b"1"
+    assert (await score_svg.render_score_svg(dict(data, global_rank=24))).read() == b"2"
+    assert (await score_svg.render_score_svg(dict(data, cover="cover-B"))).read() == b"3"
+    assert calls[0][0] == calls[2][0]
+    assert calls[0][0] != calls[1][0]
+    assert not score_svg._render_locks
+
+
+@pytest.mark.asyncio
+async def test_score_failed_or_oversized_render_does_not_stay_cached(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from nonebot_plugin_osubot.draw import score_svg
+
+    monkeypatch.setattr(score_svg, "_score_jpegs", {})
+    data = {"title": "Retry test", "dimensions": []}
+    large = BytesIO(b"x" * (1024 * 1024 + 1))
+    render = AsyncMock(side_effect=[RuntimeError("failed"), large, BytesIO(b"ok")])
+    monkeypatch.setattr(score_svg, "render_svg_jpeg_async", render)
+    with pytest.raises(RuntimeError, match="failed"):
+        await score_svg.render_score_svg(data)
+    assert (await score_svg.render_score_svg(data)).getvalue() == large.getvalue()
+    assert (await score_svg.render_score_svg(data)).read() == b"ok"
+
+
 def test_mania_score_judgements_show_yellow_rainbow_ratio():
     from nonebot_plugin_osubot.draw.score_svg import _render_judgements
 
@@ -309,7 +353,9 @@ async def test_native_score_raster_stays_inside_local_budget():
     await render_score_svg(data)
     cold_elapsed = time.perf_counter() - cold_started
     samples = []
-    for _index in range(3):
+    for index in range(3):
+        # Exercise the full raster path even with the final JPEG cache enabled.
+        data["global_rank"] = index + 2
         started = time.perf_counter()
         await render_score_svg(data)
         samples.append(time.perf_counter() - started)

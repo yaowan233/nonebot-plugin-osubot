@@ -68,7 +68,8 @@ async def _first_word(event: Event) -> str:
     end = 1
     while end < len(message) and message[end].is_text():
         end += 1
-    text = message[:end].extract_plain_text().lstrip()
+    leading = message if end == len(message) else message[:end]
+    text = leading.extract_plain_text().lstrip()
     prefixes = get_driver().config.command_start
     prefix = max((p for p in prefixes if text.startswith(p)), key=len, default=None)
     if prefix is None:
@@ -82,6 +83,19 @@ async def _first_word(event: Event) -> str:
 
 
 FirstWord = Annotated[str, Depends(_first_word)]
+
+
+class _CommandRule(Rule):
+    """Reject unrelated command names before NoneBot starts the checker's task group."""
+
+    def __init__(self, rule: Rule, heads: dict[str, str]):
+        super().__init__(*rule.checkers)
+        self.heads = heads
+
+    async def __call__(self, bot: Bot, event: Event, state: T_State, stack=None, dependency_cache=None) -> bool:
+        if await _first_word(event) not in self.heads:
+            return False
+        return await super().__call__(bot, event, state, stack, dependency_cache)
 
 
 async def _command_args(msg: UniMsg, head: FirstWord) -> UniMessage:
@@ -132,6 +146,7 @@ def osu_command(
         _depth=1,
     )
     matcher.type = "message"
+    matcher.rule = _CommandRule(matcher.rule, heads)
     return matcher
 
 

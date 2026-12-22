@@ -1,4 +1,5 @@
 from contextlib import AsyncExitStack
+from unittest.mock import AsyncMock
 
 import nonebot
 import pytest
@@ -13,6 +14,22 @@ def test_osubot_registers_only_alconna_matchers(after_nonebot_init):
     matchers = nonebot.get_plugin("nonebot_plugin_osubot").matcher
     assert matchers
     assert all(issubclass(matcher, AlconnaMatcher) for matcher in matchers)
+
+
+async def test_unrelated_commands_skip_rule_dependencies(after_nonebot_init, monkeypatch):
+    from nonebot.rule import Rule
+    from nonebot_plugin_osubot.matcher.bp import bp
+
+    bot = Bot(nonebot.get_adapter(Adapter), "1")
+    run_rule = AsyncMock(return_value=False)
+    monkeypatch.setattr(Rule, "__call__", run_rule)
+    async with AsyncExitStack() as stack:
+        for text in ("/查卡 1", "/bpa", "/bp分析", "群聊消息"):
+            event = fake_group_message_event_v11(message=Message(text))
+            assert not await bp.check_rule(bot, event, {}, stack, {})
+        run_rule.assert_not_awaited()
+        await bp.check_rule(bot, fake_group_message_event_v11(message=Message("/bp+HD")), {}, stack, {})
+        run_rule.assert_awaited_once()
 
 
 @pytest.mark.parametrize(("tail", "head"), [(" +HD", "/bp"), ("+HD", "/bp"), ("：m", "/bp"), ("a", "/bpa")])
