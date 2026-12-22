@@ -717,11 +717,60 @@ async def test_slow_map_background_uses_official_cover_without_overwriting_full_
     monkeypatch.setattr(map_render, "map_path", tmp_path)
     monkeypatch.setattr(map_render, "get_bg", stalled)
     monkeypatch.setattr(map_render, "get_projectimg", AsyncMock(return_value=cover))
-    monkeypatch.setattr(map_render, "_COVER_DELAY", 0.01, raising=False)
+    # Exercise the real fallback delay, including the case where the mirror never replies.
     uri = await asyncio.wait_for(map_render.beatmap_background_data_uri(2, 3, "https://example.org/cover"), 1)
     assert uri.startswith("data:image/jpeg")
     assert stopped.is_set()
     assert not (tmp_path / "3" / "2.render-background.jpg").exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("revised", [False, True])
+async def test_score_cover_returns_early_and_keeps_only_current_full_background(tmp_path, monkeypatch, revised):
+    import asyncio
+    import os
+    from io import BytesIO
+    from unittest.mock import AsyncMock
+    from nonebot_plugin_osubot.draw import map_render, score
+    from nonebot_plugin_osubot.info import bg
+
+    release = asyncio.Event()
+    original = BytesIO()
+    Image.new("RGB", (64, 64), "green").save(original, "JPEG")
+
+    async def fetch(map_id, set_id, name, *, named_only=False):
+        if named_only:
+            return None
+        await release.wait()
+        return original
+
+    root = tmp_path / "3"
+    root.mkdir()
+    osu = root / "2.osu"
+    cover = AsyncMock(return_value="official-cover")
+    monkeypatch.setattr(bg, "map_path", tmp_path)
+    monkeypatch.setattr(bg, "get_map_bg", fetch)
+    monkeypatch.setattr(map_render, "_COVER_DELAY", 0)
+    monkeypatch.setattr(map_render, "remote_image_data_uri", cover)
+    async with bg.prefetch_background(2, 3) as prefetch:
+        osu.write_text('0,0,"full.jpg",0,0', encoding="utf8")
+        assert await asyncio.wait_for(score._cover_data_uri(2, 3, prefetch), 1) == "official-cover"
+    try:
+        assert not (root / "full.jpg").exists()
+        assert await asyncio.wait_for(score._cover_data_uri(2, 3), 1) == "official-cover"
+        cover.assert_awaited_once()
+        if revised:
+            os.utime(osu, (1, 1))
+    finally:
+        release.set()
+        await asyncio.gather(*(task for task, _ in map_render._background_tasks.values()))
+    assert not map_render._background_tasks
+    if revised:
+        assert not (root / "full.jpg").exists()
+    else:
+        assert (root / "full.jpg").read_bytes() == original.getvalue()
+        assert (await score._cover_data_uri(2, 3)).startswith("data:image/jpeg")
+        cover.assert_awaited_once()
 
 
 @pytest.mark.asyncio

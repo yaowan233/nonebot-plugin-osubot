@@ -688,3 +688,77 @@ async def test_missing_score_map_downloads_background_during_file_validation(tmp
     fallback.assert_not_awaited()
     assert cover.startswith("data:image/jpeg")
     assert (path.parent / "bg.jpg").is_file()
+
+
+@pytest.mark.asyncio
+async def test_slow_score_portraits_populate_cache_after_reply_without_duplicate_requests(tmp_path, monkeypatch):
+    import asyncio
+    from PIL import Image
+    from nonebot_plugin_osubot.draw import score, utils
+
+    player = SimpleNamespace(id=10, avatar_url="player", team=SimpleNamespace(id=11, flag_url="flag"))
+    release = asyncio.Event()
+    requests = []
+
+    async def download(url):
+        requests.append(url)
+        await release.wait()
+        data = BytesIO()
+        Image.new("RGB", (20, 20), "red").save(data, "PNG")
+        data.seek(0)
+        return data
+
+    for module in (score, utils):
+        monkeypatch.setattr(module, "user_cache_path", tmp_path)
+        monkeypatch.setattr(module, "get_projectimg", download)
+    monkeypatch.setattr(score, "team_cache_path", tmp_path)
+    monkeypatch.setattr(score, "_score_map_assets", AsyncMock(return_value="map"))
+    monkeypatch.setattr(score, "_PORTRAIT_WAIT", 0.01)
+
+    async def render():
+        return await asyncio.wait_for(score._score_assets(None, player, None, "osu", [(12, "mapper")]), 1)
+
+    try:
+        first = await render()
+        assert first == await render()
+        assert first == ("map", score._portrait_placeholder(), None, [score._portrait_placeholder()])
+        assert sorted(requests) == ["flag", "https://a.ppy.sh/12", "player"]
+        assert not (tmp_path / "10" / "icon_osu.png").exists()
+    finally:
+        release.set()
+        await asyncio.gather(*score._portrait_tasks.values())
+    assert not score._portrait_tasks
+    assert (tmp_path / "10" / "icon_osu.png").exists()
+    assert (tmp_path / "11.png").exists()
+    assert (tmp_path / "12" / "mapper_avatar.png").exists()
+    monkeypatch.setattr(score, "_PORTRAIT_WAIT", 0.8)
+    _, avatar, flag, owners = await render()
+    assert avatar != first[1]
+    assert flag
+    assert owners != first[3]
+    assert len(requests) == 3
+
+
+@pytest.mark.asyncio
+async def test_score_keeps_portraits_that_arrive_while_map_is_still_loading(monkeypatch):
+    import asyncio
+    from nonebot_plugin_osubot.draw import score
+
+    ready = asyncio.Event()
+
+    async def player(*args):
+        await asyncio.sleep(0)
+        ready.set()
+        return "portrait"
+
+    async def prepare(*args):
+        await asyncio.wait_for(ready.wait(), 1)
+        return "map"
+
+    monkeypatch.setattr(score, "_PORTRAIT_WAIT", 0)
+    monkeypatch.setattr(score, "_player_avatar_data_uri", player)
+    monkeypatch.setattr(score, "_owner_avatar_data", AsyncMock(return_value="mapper"))
+    monkeypatch.setattr(score, "_score_map_assets", prepare)
+    user = SimpleNamespace(id=1, team=None)
+    assets = await score._score_assets(None, user, None, "osu", [(123, "author")])
+    assert assets == ("map", "portrait", None, ["mapper"])

@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Optional
 from functools import lru_cache
 
-from PIL import Image
+from PIL import Image, ImageDraw
 
 from ..utils import FGM, NGM, normalize_map_mode
 from ..mods import clock_rate, get_mods_list, get_speed_change_label
@@ -30,6 +30,10 @@ from .utils import (
 from .map_render import card_background
 from .score_svg import render_score_svg
 from .score_details import dimensions, extra_judgements, score_analysis
+
+
+_PORTRAIT_WAIT = 0.8
+_portrait_tasks: dict[tuple[str, int], asyncio.Task[str | None]] = {}
 
 
 def _map_score_to_unified(score, map_json: dict) -> UnifiedScore:
@@ -290,7 +294,7 @@ def _png_file_data_uri(path: Path) -> str:
 async def _cover_data_uri(map_id: int, set_id: int, prefetch=None) -> str:
     try:
         cover = await card_background(
-            map_id, set_id, f"https://assets.ppy.sh/beatmaps/{set_id}/covers/cover@2x.jpg", prefetch
+            map_id, set_id, f"https://assets.ppy.sh/beatmaps/{set_id}/covers/cover@2x.jpg", prefetch, keep_original=True
         )
         if isinstance(cover, str):
             return cover
@@ -302,14 +306,21 @@ async def _cover_data_uri(map_id: int, set_id: int, prefetch=None) -> str:
         return _image_data_uri(Image.new("RGB", (640, 360), (9, 18, 29)), "JPEG", (720, 450))
 
 
+@lru_cache(maxsize=1)
+def _portrait_placeholder() -> str:
+    with Image.new("RGB", (96, 96), "#39353b") as image:
+        draw = ImageDraw.Draw(image)
+        draw.ellipse((32, 18, 64, 50), fill="#b4adb8")
+        draw.ellipse((15, 56, 81, 116), fill="#b4adb8")
+        return _image_data_uri(image)
+
+
 async def _player_avatar_data_uri(info: UnifiedUser, source: str) -> str:
     try:
-        player_image = await asyncio.wait_for(open_user_icon(info, source), timeout=4)
-        avatar = _image_data_uri(player_image, max_size=(128, 128))
-        player_image.close()
-        return avatar
+        with await asyncio.wait_for(open_user_icon(info, source), timeout=4) as player_image:
+            return _image_data_uri(player_image, max_size=(128, 128))
     except Exception:
-        return _image_data_uri(Image.new("RGBA", (128, 128), (30, 45, 58, 255)), max_size=(128, 128))
+        return _portrait_placeholder()
 
 
 async def _owner_avatar_data(owner_id: int) -> str:
@@ -327,8 +338,7 @@ async def _owner_avatar_data(owner_id: int) -> str:
         with Image.open(avatar_path) as avatar:
             return _image_data_uri(avatar, max_size=(64, 64))
     except Exception:
-        placeholder = Image.new("RGBA", (32, 32), (40, 55, 68, 255))
-        return _image_data_uri(placeholder, max_size=(64, 64))
+        return _portrait_placeholder()
 
 
 async def _team_icon_data(info: UnifiedUser) -> str | None:
@@ -344,6 +354,49 @@ async def _team_icon_data(info: UnifiedUser) -> str | None:
             return _image_data_uri(icon, max_size=(128, 64))
     except Exception:
         return None
+
+
+def _portrait_task(key: tuple[str, int], loader: Callable, *args) -> asyncio.Task[str | None]:
+    """Share pending downloads even after a card stops waiting for its portraits."""
+    if key not in _portrait_tasks:
+        task = asyncio.create_task(loader(*args))
+        _portrait_tasks[key] = task
+
+        def finished(done):
+            _portrait_tasks.pop(key, None)
+            if not done.cancelled():
+                done.exception()  # A late failure may have no remaining waiter.
+
+        task.add_done_callback(finished)
+    return _portrait_tasks[key]
+
+
+async def _score_assets(score, info, beatmap, source, owner_pairs):
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + _PORTRAIT_WAIT
+    player = _portrait_task((f"player:{source}", info.id), _player_avatar_data_uri, info, source)
+    owners = [_portrait_task(("mapper", uid), _owner_avatar_data, uid) for uid, _ in owner_pairs]
+    team = _portrait_task(("team", info.team.id), _team_icon_data, info) if info.team and info.team.flag_url else None
+
+    # The map is mandatory. Use portraits that finish during its preparation even
+    # if it takes longer than the budget, without adding another full wait.
+    assets = await _score_map_assets(score, beatmap, source)
+    portraits = [player, *owners]
+    if team is not None:
+        portraits.append(team)
+    done, _ = await asyncio.wait(portraits, timeout=max(0, deadline - loop.time()))
+
+    def ready(task):
+        if task in done and not task.cancelled() and task.exception() is None:
+            return task.result()
+        return None
+
+    return (
+        assets,
+        ready(player) or _portrait_placeholder(),
+        ready(team),
+        [ready(task) or _portrait_placeholder() for task in owners],
+    )
 
 
 async def render_score_template(
@@ -411,11 +464,8 @@ async def render_score_template(
         owner_id = owner.id if hasattr(owner, "id") else owner["id"]
         username = owner.username if hasattr(owner, "username") else owner["username"]
         owner_pairs.append((owner_id, username))
-    map_assets, player_avatar, team_icon, *owner_avatars = await gather_or_cancel(
-        _score_map_assets(score_info, mapinfo, source),
-        _player_avatar_data_uri(info, source),
-        _team_icon_data(info),
-        *(_owner_avatar_data(owner_id) for owner_id, _ in owner_pairs),
+    map_assets, player_avatar, team_icon, owner_avatars = await _score_assets(
+        score_info, info, mapinfo, source, owner_pairs
     )
     (pp_info, ln_ratio, analysis), cover = map_assets
     # Keep recorded PP when available, but use the modded difficulty from the calculator.

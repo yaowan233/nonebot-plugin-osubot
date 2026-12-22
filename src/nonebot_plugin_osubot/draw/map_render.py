@@ -18,7 +18,8 @@ from .browser import persistent_page, wait_for_page_assets
 ASSET_PATH = Path(__file__).parent / "template_assets"
 BACKGROUND_SIZE = (1400, 900)
 _background_locks: dict[Path, asyncio.Lock] = {}
-_COVER_DELAY = 1.5
+_COVER_DELAY = 0.5
+_background_tasks: dict[tuple[int, int], tuple[asyncio.Task, str]] = {}
 
 
 def duration_text(seconds: float) -> str:
@@ -102,8 +103,23 @@ def _save_background_cache(image: Image.Image, cache_path: Path) -> None:
         temporary.unlink(missing_ok=True)
 
 
-async def card_background(map_id: int, set_id: int, fallback_url: str, prefetch=None) -> Image.Image | str:
+async def _finish_background(key, original):
+    try:
+        image = await asyncio.wait_for(original, timeout=4)
+        image.close()  # get_bg has already saved the full-size image.
+    except Exception:
+        pass  # A later request can retry a failed mirror.
+    finally:
+        _background_tasks.pop(key, None)
+
+
+async def card_background(
+    map_id: int, set_id: int, fallback_url: str, prefetch=None, *, keep_original: bool = False
+) -> Image.Image | str:
     """Prefer the full image. A slow mirror can race the official cover for this card only."""
+    key = (set_id, map_id)
+    if keep_original and key in _background_tasks:
+        return _background_tasks[key][1]
     original = asyncio.create_task(get_bg(map_id, set_id, prefetch))
     tasks = [original]
     try:
@@ -117,6 +133,9 @@ async def card_background(map_id: int, set_id: int, fallback_url: str, prefetch=
         if original in done and original.exception() is None:
             return original.result()
         if cover in done and cover.exception() is None:
+            if keep_original and not original.done() and key not in _background_tasks:
+                tasks.remove(original)
+                _background_tasks[key] = (asyncio.create_task(_finish_background(key, original)), cover.result())
             return cover.result()
         # A failed fallback must not cancel a healthy original, or vice versa.
         return await (cover if original in done else original)
