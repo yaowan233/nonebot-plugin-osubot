@@ -363,12 +363,7 @@ def _normalize_bp_indices(best_indices: list[int]) -> list[int]:
 
 def _score_to_bp_summary(score: UnifiedScore, bp_index: int | None = None) -> dict[str, Any]:
     beatmap = score.beatmap
-    statistics: dict[str, Any] = {}
-    if score.statistics:
-        if hasattr(score.statistics, "model_dump"):
-            statistics = score.statistics.model_dump(exclude_none=True)
-        else:
-            statistics = score.statistics.dict(exclude_none=True)
+    statistics = score.statistics.model_dump(exclude_none=True)
     summary: dict[str, Any] = {
         "beatmap": {
             "id": beatmap.id if beatmap else None,
@@ -401,12 +396,7 @@ def _score_to_bp_summary(score: UnifiedScore, bp_index: int | None = None) -> di
 
 def _compact_score_summary(score: UnifiedScore, bp_index: int) -> dict[str, Any]:
     beatmap = score.beatmap
-    statistics: dict[str, Any] = {}
-    if score.statistics:
-        if hasattr(score.statistics, "model_dump"):
-            statistics = score.statistics.model_dump(exclude_none=True)
-        else:
-            statistics = score.statistics.dict(exclude_none=True)
+    statistics = score.statistics.model_dump(exclude_none=True)
     mods = [mod.acronym for mod in score.mods if mod.acronym != "CL"] or ["NM"]
     ended_at = score.ended_at
     return {
@@ -1505,7 +1495,7 @@ def build_osu_agent_tools(ctx: AgentToolContext) -> AgentToolBundle:
 
             try:
                 user, ruleset, data, score = await asyncio.wait_for(prepare_score(), timeout=_recent_query_timeout())
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 return "查询最近成绩超时，未发送图片，请稍后再试。"
             if not await _is_context_request_active(ctx):
                 return "请求已过期，未发送最近成绩图。"

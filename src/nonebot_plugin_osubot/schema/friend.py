@@ -1,5 +1,3 @@
-from typing import Optional
-
 from .basemodel import Base
 from .user import UserCompact
 
@@ -19,4 +17,4 @@ class Friend(Base):
     target_id: int
     relation_type: str = ""
     mutual: bool = False
-    target: Optional[UserCompact] = None
+    target: UserCompact | None = None

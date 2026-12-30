@@ -6,7 +6,6 @@ import threading
 from datetime import datetime, timedelta, timezone
 from io import BytesIO
 from pathlib import Path
-from typing import Optional, Union
 
 from nonebot.log import logger
 
@@ -97,7 +96,7 @@ async def draw_bp(
     uid: int,
     is_lazer: bool,
     mode: str,
-    mods: Optional[list],
+    mods: list | None,
     low_bound: int,
     high_bound: int,
     day: int,
@@ -157,7 +156,7 @@ async def select_bp_scores(
     uid: int,
     is_lazer: bool,
     mode: str,
-    mods: Optional[list],
+    mods: list | None,
     low_bound: int,
     high_bound: int,
     day: int,
@@ -362,7 +361,7 @@ async def _banner(info, source: str) -> str | None:
     # Reuse the profile artwork. A slow or missing banner falls back to the first cover.
     try:
         return await asyncio.wait_for(_profile_background(info, source), timeout=2)
-    except (asyncio.TimeoutError, OSError):
+    except (TimeoutError, OSError):
         return None
 
 
@@ -407,7 +406,7 @@ async def draw_pfm(
     *,
     info=None,
     exclude_days: int = 0,
-) -> Union[str, BytesIO]:
+) -> str | BytesIO:
     if not score_ls_filtered:
         raise NetworkError("未查询到游玩记录")
 

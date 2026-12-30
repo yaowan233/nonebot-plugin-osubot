@@ -41,7 +41,7 @@ class RecommendationDelivery:
             async def run():
                 try:
                     result = await asyncio.wait_for(operation(), timeout=DELIVERY_TIMEOUT_SECONDS)
-                except asyncio.TimeoutError:
+                except TimeoutError:
                     result = json.dumps(
                         {"status": "failed", "message": "推荐生成超时，请稍后重试。"}, ensure_ascii=False
                     )

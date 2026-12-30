@@ -3,7 +3,6 @@ import hashlib
 import urllib
 import asyncio
 from pathlib import Path
-from typing import Union, Optional
 from io import BytesIO, TextIOWrapper
 
 from nonebot.log import logger
@@ -35,7 +34,7 @@ badge_cache_path.mkdir(parents=True, exist_ok=True)
 team_cache_path.mkdir(parents=True, exist_ok=True)
 
 
-def extract_filename_from_headers(headers: dict[str, str]) -> Optional[str]:
+def extract_filename_from_headers(headers: dict[str, str]) -> str | None:
     """
     从 Content-Disposition 响应头中提取文件名，并处理 URL 编码。
 
@@ -74,7 +73,7 @@ def extract_filename_from_headers(headers: dict[str, str]) -> Optional[str]:
     return None
 
 
-async def download_map(setid: int) -> Optional[Path]:
+async def download_map(setid: int) -> Path | None:
     urls = [f"{base_url}{setid}" for base_url in api_ls]
     logger.info(f"开始下载地图: <{setid}>")
     req = await get_first_response(urls)
@@ -186,7 +185,7 @@ async def get_pfm_img(url: str, cache_path: Path) -> BytesIO:
     return BytesIO(image_data)
 
 
-def re_map(file: Union[bytes, Path]) -> str:
+def re_map(file: bytes | Path) -> str:
     if isinstance(file, bytes):
         text = TextIOWrapper(BytesIO(file), "utf-8").read()
     else:

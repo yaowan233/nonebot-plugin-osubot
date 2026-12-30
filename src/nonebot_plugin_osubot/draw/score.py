@@ -4,7 +4,6 @@ from collections.abc import Callable
 from copy import copy
 from io import BytesIO
 from pathlib import Path
-from typing import Optional
 from functools import lru_cache
 
 from PIL import Image, ImageDraw
@@ -63,7 +62,7 @@ async def draw_score(
     uid: int,
     is_lazer: bool,
     mode: str,
-    mods: Optional[list[str]],
+    mods: list[str] | None,
     search_condition: list,
     source: str = "osu",
     best: int = 1,
@@ -172,8 +171,8 @@ async def draw_score_by_id(score_id: int, *, on_map_selected: Callable[[int, int
 async def get_score_data(
     uid: int,
     is_lazer: bool,
-    mode: Optional[str],
-    mods: Optional[list[str]],
+    mode: str | None,
+    mods: list[str] | None,
     mapid: int = 0,
     source: str = "osu",
     *,

@@ -659,10 +659,10 @@ async def test_bg_follows_pr_in_the_same_group_even_before_the_card_is_sent(
 def during_score(dispatch, monkeypatch):
     """Hold a single card open while a groupmate requests its difficulty or set."""
     from nonebot_plugin_osubot.draw import bp, score
-    from nonebot_plugin_osubot.matcher import pr
     from nonebot_plugin_osubot.matcher.map_context import remember_map
     from test_score_details import _score, _map
 
+    pr = import_module("nonebot_plugin_osubot.matcher.pr")
     row = _score(0, great=100)
     row.beatmap = _map()
     row.beatmap.id, row.beatmap.set_id = 1475722, 691220
@@ -824,9 +824,9 @@ async def test_selection_precedes_binding_lookup(dispatch, monkeypatch, command,
 async def test_multi_score_list_leaves_prior_selection_available(during_score, dispatch, monkeypatch, command):
     from PIL import Image
     from nonebot_plugin_osubot.draw import bp
-    from nonebot_plugin_osubot.matcher import pr
     from nonebot_plugin_osubot.matcher.map_context import get_last_map_id
 
+    pr = import_module("nonebot_plugin_osubot.matcher.pr")
     async with during_score() as event:
         rows = pr.get_user_scores.return_value * 2
         monkeypatch.setattr(pr, "get_user_scores", AsyncMock(return_value=rows))

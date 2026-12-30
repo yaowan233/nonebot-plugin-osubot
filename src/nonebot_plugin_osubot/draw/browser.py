@@ -115,7 +115,7 @@ class _RenderScheduler:
                 key_acquired = True
                 await asyncio.wait_for(self._semaphore.acquire(), timeout=self._remaining(loop, deadline))
                 semaphore_acquired = True
-            except (TimeoutError, asyncio.TimeoutError) as error:
+            except TimeoutError as error:
                 self._rejected += 1
                 raise RenderQueueTimeout("绘图排队超时，请稍后再试") from error
 

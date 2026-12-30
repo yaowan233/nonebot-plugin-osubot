@@ -3,7 +3,7 @@
 import base64
 import pytest
 import importlib
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 from io import BytesIO
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -430,7 +430,7 @@ async def test_tbp_success(app: App, command, days):
 @pytest.fixture
 def tbp_now():
     """固定 UTC 主机时间，成绩则和 UnifiedScore 一样使用无时区的 UTC+8 时间。"""
-    utc_now = datetime(2026, 1, 1, 16, 30, tzinfo=timezone.utc)
+    utc_now = datetime(2026, 1, 1, 16, 30, tzinfo=UTC)
     with patch("nonebot_plugin_osubot.draw.bp.datetime") as clock:
         clock.now.side_effect = lambda tz=None: utc_now.astimezone(tz) if tz else utc_now.replace(tzinfo=None)
         yield datetime(2026, 1, 2, 0, 30)

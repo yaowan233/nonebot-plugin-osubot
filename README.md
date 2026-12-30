@@ -20,7 +20,7 @@ _✨ 面向 NoneBot2 的 osu! 查询与谱面工具插件 ✨_
 <a href="https://codecov.io/gh/yaowan233/nonebot-plugin-osubot">
     <img src="https://codecov.io/gh/yaowan233/nonebot-plugin-osubot/branch/master/graph/badge.svg" alt="codecov">
 </a>
-<img src="https://img.shields.io/badge/python-3.10+-blue.svg" alt="python">
+<img src="https://img.shields.io/badge/python-3.11--3.15-blue.svg" alt="Python 3.11–3.15">
 
 </div>
 
@@ -43,7 +43,8 @@ nonebot-plugin-osubot 提供 osu! 四种模式的玩家资料、成绩、BP 分�
 
 ## 💿 安装
 
-运行环境：Python 3.10–3.13、NoneBot2 2.3.0 及以上版本。
+运行环境需要 Python 3.11–3.15、NoneBot2 2.6.0 及以上版本和 Pydantic 2。
+安装插件时会自动安装 `osu-tools-py>=0.1.8` 和 `osu-beatmap-preview-py>=0.1.18,<0.2.0`。
 
 <details>
 <summary>使用 nb-cli 安装（推荐）</summary>
@@ -156,7 +157,8 @@ OSU_KEY=你的客户端密钥
 安装插件时会自动安装对应平台的预编译 wheel，无需下载可执行文件或新增配置；
 原生渲染失败时会自动回退现有浏览器渲染链路。
 
-使用 `osu-beatmap-preview-py>=0.1.16,<0.2.0` 的本地文件接口，PNG/GIF 预览优先通过
+NF、SD、PF 可分别与 DT 等模组组合使用。这三个模组只改变游玩时的失败条件，不影响预览速度。
+PNG/GIF 预览优先通过
 `osu_file` 传入 `data/osu/map/<setid>/<mapid>.osu`，复用已有缓存并按官网 checksum
 刷新旧版本。MP4 需要谱面包内的音频资源，继续使用在线资源下载流程。
 

@@ -4,8 +4,8 @@ import time
 from io import BytesIO
 from pathlib import Path
 from urllib.parse import quote, urlencode
-from datetime import datetime, timedelta, timezone
-from typing import Union, Literal, Optional
+from datetime import datetime, timedelta, timezone, UTC
+from typing import Literal
 
 from nonebot.log import logger
 from expiringdict import ExpiringDict
@@ -94,7 +94,7 @@ G0V0_MODE = {
 
 
 @auto_retry
-async def _direct_async_get(url, headers: Optional[dict] = None, params: Optional[dict] = None) -> Response:
+async def _direct_async_get(url, headers: dict | None = None, params: dict | None = None) -> Response:
     client = await network_manager.get_client()
     return await client.get(url, headers=headers, params=params)
 
@@ -111,8 +111,8 @@ def _is_osu_api_url(url: str) -> bool:
 
 async def safe_async_get(
     url,
-    headers: Optional[dict] = None,
-    params: Optional[dict] = None,
+    headers: dict | None = None,
+    params: dict | None = None,
 ) -> Response | None:
     if not _is_osu_api_url(url):
         return await _direct_async_get(url, headers=headers, params=params)
@@ -228,16 +228,16 @@ async def g0v0_make_request(url: str, error_message: str, headers: dict | None =
 def parse_iso_time(value: str | None) -> datetime:
     """解析 ISO 时间戳（g0v0 返回带时区偏移或 Z），统一转为 UTC+8 的 naive datetime。"""
     if not value:
-        return datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(hours=8)
+        return datetime.now(UTC).replace(tzinfo=None) + timedelta(hours=8)
     text = value.strip()
     if text.endswith("Z"):
         text = text[:-1] + "+00:00"
     try:
         dt = datetime.fromisoformat(text)
     except ValueError:
-        dt = datetime.strptime(text[:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc)
+        dt = datetime.strptime(text[:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=UTC)
     if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
+        dt = dt.replace(tzinfo=UTC)
     return dt.astimezone(timezone(timedelta(hours=8))).replace(tzinfo=None)
 
 
@@ -255,7 +255,7 @@ def _normalize_statistics(raw: dict | None) -> NewStatistics:
         if isinstance(value, (int, float)) and not isinstance(value, bool):
             values[str(key)] = int(value)
 
-    def pick(*names: str) -> Optional[int]:
+    def pick(*names: str) -> int | None:
         for name in names:
             if name in values:
                 return values[name]
@@ -378,7 +378,7 @@ def _g0v0_scores_to_unified(scores: list["NewScore"], fallback_beatmap: dict | N
 
 
 async def g0v0_fetch_score_batch(
-    uid: Union[int, str],
+    uid: int | str,
     mode: str,
     scope: str,
     batch_size: int,
@@ -398,7 +398,7 @@ async def g0v0_fetch_score_batch(
 
 
 async def g0v0_map_scores(
-    map_id: int, uid: Union[int, str], mode: str, fallback_beatmap: dict | None = None
+    map_id: int, uid: int | str, mode: str, fallback_beatmap: dict | None = None
 ) -> list[UnifiedScore]:
     """查询 g0v0 某谱面上指定玩家的全部成绩。"""
     g0v0_mode = G0V0_MODE.get(mode, mode)
@@ -442,7 +442,7 @@ async def get_headers() -> dict[str, str]:
 
 
 async def fetch_score_batch(
-    uid: Union[int, str],
+    uid: int | str,
     mode: str,
     scope: str,
     batch_size: int,
@@ -488,7 +488,7 @@ async def fetch_score_batch(
 
 
 async def _get_osu_user_scores(
-    uid: Union[int, str],
+    uid: int | str,
     mode: str,
     scope: Literal["recent", "best", "firsts"] = "best",
     legacy_only: bool = 0,
@@ -525,7 +525,7 @@ async def _get_osu_user_scores(
 
 
 async def _get_ppysb_user_scores(
-    uid: Union[int, str],
+    uid: int | str,
     mode: str,
     scope: Literal["recent", "best", "firsts"] = "best",
     include_failed: bool = True,
@@ -585,7 +585,7 @@ async def _get_ppysb_user_scores(
 
 
 async def _get_g0v0_user_scores(
-    uid: Union[int, str],
+    uid: int | str,
     mode: str,
     scope: Literal["recent", "best", "firsts"] = "best",
     include_failed: bool = True,
@@ -616,7 +616,7 @@ async def _get_g0v0_user_scores(
 
 
 async def get_user_scores(
-    uid: Union[int, str],
+    uid: int | str,
     mode: str,
     scope: Literal["recent", "best", "firsts"] = "best",
     source: str = "osu",
@@ -655,7 +655,7 @@ async def save_user_info_snapshot(user: UnifiedUser, mode: str, source: str = "o
 
 
 async def get_user_info_data(
-    uid: Union[int, str],
+    uid: int | str,
     mode: str,
     source: str = "osu",
     *,
@@ -675,13 +675,13 @@ async def get_user_info_data(
     return user
 
 
-async def _get_osu_user(uid: Union[int, str], mode: str) -> UnifiedUser:
+async def _get_osu_user(uid: int | str, mode: str) -> UnifiedUser:
     url = f"{api}/users/{uid}/{mode}"
     data = await make_request(url, await get_headers(), "未找到该玩家，请确认玩家ID")
     return UnifiedUser(**data)
 
 
-async def _get_ppysb_user(uid: Union[int, str], mode: str) -> UnifiedUser:
+async def _get_ppysb_user(uid: int | str, mode: str) -> UnifiedUser:
     url = f"https://api.ppy.sb/v1/get_player_info?scope=all&id={uid}"
     data = InfoResponse(**await make_request(url, {}, "未找到该玩家，请确认玩家ID"))
     info_data = UnifiedUser(
@@ -695,7 +695,7 @@ async def _get_ppysb_user(uid: Union[int, str], mode: str) -> UnifiedUser:
     return info_data
 
 
-async def _get_g0v0_user(uid: Union[int, str], mode: str) -> UnifiedUser:
+async def _get_g0v0_user(uid: int | str, mode: str) -> UnifiedUser:
     g0v0_mode = G0V0_MODE.get(mode, mode)
     url = f"{g0v0_api}/users/{uid}/{g0v0_mode}"
     data = await g0v0_make_request(url, "未找到该玩家，请确认玩家ID")
@@ -727,7 +727,7 @@ def parse_statistics(data: InfoResponse, mode):
     )
 
 
-async def get_ppysb_map_scores(map_md5: str, uid: Union[int, str], mode: str):
+async def get_ppysb_map_scores(map_md5: str, uid: int | str, mode: str):
     url = f"https://api.ppy.sb/v2/scores?user_id={uid}&mode={FGM[mode]}&map_md5={map_md5}"
     data = await make_request(url, {}, "未找到该玩家成绩")
     data = V2ScoresResponse(**data)
@@ -966,7 +966,7 @@ class OsuServer(GameServer):
             default_mode=default_mode,
         )
 
-    async def get_user(self, user_id: Union[int, str], mode: PlayMode) -> UnifiedUser:
+    async def get_user(self, user_id: int | str, mode: PlayMode) -> UnifiedUser:
         return await _get_osu_user(user_id, mode.key)
 
     async def get_scores(self, query: UserScoreQuery) -> list[UnifiedScore]:
@@ -1020,7 +1020,7 @@ class PpysbServer(GameServer):
     async def resolve_user(self, identifier: str) -> int:
         return await _get_ppysb_user_id(identifier)
 
-    async def get_user(self, user_id: Union[int, str], mode: PlayMode) -> UnifiedUser:
+    async def get_user(self, user_id: int | str, mode: PlayMode) -> UnifiedUser:
         return await _get_ppysb_user(user_id, mode.key)
 
     async def get_scores(self, query: UserScoreQuery) -> list[UnifiedScore]:
@@ -1060,7 +1060,7 @@ class G0v0Server(GameServer):
     async def resolve_user(self, identifier: str) -> int:
         return int((await g0v0_get_osu_user(identifier))["id"])
 
-    async def get_user(self, user_id: Union[int, str], mode: PlayMode) -> UnifiedUser:
+    async def get_user(self, user_id: int | str, mode: PlayMode) -> UnifiedUser:
         return await _get_g0v0_user(user_id, mode.key)
 
     async def get_scores(self, query: UserScoreQuery) -> list[UnifiedScore]:
@@ -1091,7 +1091,7 @@ def get_server(source: str = "osu") -> GameServer:
 
 
 async def get_map_scores(
-    uid: Union[int, str],
+    uid: int | str,
     mode: str,
     beatmap: dict,
     source: str = "osu",
@@ -1514,7 +1514,7 @@ async def get_map_bg(mapid, sid, bg_name, *, named_only: bool = False) -> BytesI
     return None
 
 
-async def get_seasonal_bg() -> Optional[dict]:
+async def get_seasonal_bg() -> dict | None:
     url = f"{api}/seasonal-backgrounds"
     headers = await get_headers()
     req = await safe_async_get(url, headers=headers)

@@ -1,7 +1,6 @@
-from typing import Optional
 from datetime import datetime
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from .user import Badge, Level, GradeCounts
 
@@ -10,9 +9,9 @@ class Statistics(BaseModel):
     """用户统计数据"""
 
     level: Level
-    global_rank: Optional[int] = None  # 全球排名
-    global_rank_percent: Optional[float] = None  # 全球排名百分比
-    country_rank: Optional[int] = None  # 国家/地区排名
+    global_rank: int | None = None  # 全球排名
+    global_rank_percent: float | None = None  # 全球排名百分比
+    country_rank: int | None = None  # 国家/地区排名
     pp: float
     grade_counts: GradeCounts
     ranked_score: int
@@ -28,12 +27,10 @@ class Statistics(BaseModel):
 class Team(BaseModel):
     """用户战队信息（为绘图用途专门创建的模型，若无数据则为 null）"""
 
-    name: str
-    flag_url: Optional[str] = None
+    model_config = ConfigDict(extra="allow")
 
-    # 启用 extra="allow" 可以允许接收更多未定义的字段
-    class Config:
-        extra = "allow"
+    name: str
+    flag_url: str | None = None
 
 
 class DrawBestPlay(BaseModel):
@@ -58,28 +55,28 @@ class DrawUser(BaseModel):
     avatar_url: str
     country_code: str  # e.g., "AU"
     support_level: int = 0
-    join_date: Optional[str] = None
-    follower_count: Optional[int] = None
+    join_date: str | None = None
+    follower_count: int | None = None
     achievement_count: int = 0
     rank_history: list[int] = Field(default_factory=list)
     best_plays: list[DrawBestPlay] = Field(default_factory=list)
-    team: Optional[Team] = None
+    team: Team | None = None
     footer: str  # e.g., "2025/11/07 14:11:45 | 数据对比于4天前"
     mode: str  # e.g., "STD"
-    badges: Optional[list[Badge]] = None
-    statistics: Optional[Statistics] = None
-    rank_change: Optional[str] = None
-    country_rank_change: Optional[str] = None
-    pp_change: Optional[str] = None
-    acc_change: Optional[str] = None
-    pc_change: Optional[str] = None
-    hits_change: Optional[str] = None
-    ranked_score_change: Optional[str] = None
-    total_score_change: Optional[str] = None
-    xh_change: Optional[str] = None
-    x_change: Optional[str] = None
-    sh_change: Optional[str] = None
-    s_change: Optional[str] = None
-    a_change: Optional[str] = None
-    play_time_change: Optional[str] = None
-    badge_count_change: Optional[str] = None
+    badges: list[Badge] | None = None
+    statistics: Statistics | None = None
+    rank_change: str | None = None
+    country_rank_change: str | None = None
+    pp_change: str | None = None
+    acc_change: str | None = None
+    pc_change: str | None = None
+    hits_change: str | None = None
+    ranked_score_change: str | None = None
+    total_score_change: str | None = None
+    xh_change: str | None = None
+    x_change: str | None = None
+    sh_change: str | None = None
+    s_change: str | None = None
+    a_change: str | None = None
+    play_time_change: str | None = None
+    badge_count_change: str | None = None

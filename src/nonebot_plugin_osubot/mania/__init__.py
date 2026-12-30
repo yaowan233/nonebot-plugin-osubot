@@ -4,7 +4,6 @@ import shutil
 import asyncio
 from io import BytesIO
 from pathlib import Path
-from typing import Optional
 from zipfile import ZipFile
 from dataclasses import dataclass
 
@@ -48,12 +47,12 @@ PREVIEW_NOTE_CENTER = "#c2aa69"
 
 @dataclass
 class Options:
-    rate: Optional[float]
-    end_rate: Optional[float]
-    od: Optional[float]
-    set: Optional[int]
-    map: Optional[int] = None
-    beatmapsets: Optional[BeatmapSets] = None
+    rate: float | None
+    end_rate: float | None
+    od: float | None
+    set: int | None
+    map: int | None = None
+    beatmapsets: BeatmapSets | None = None
     nsv: bool = False
     nln: bool = False
     fln: bool = False
@@ -325,7 +324,7 @@ async def generate_preview_pic(file: Path, full=False) -> BytesIO:
     return byt
 
 
-async def convert_mania_map(options: Options) -> Optional[Path]:
+async def convert_mania_map(options: Options) -> Path | None:
     path = osu_path / f"{options.set}"
     osz_file = await download_map(options.set)
     if not osz_file:

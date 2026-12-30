@@ -1,20 +1,6 @@
-from typing import Optional
 from datetime import datetime
 
-from pydantic import Field
-
-try:
-    from pydantic import field_validator
-
-    def _before_validator(field: str):
-        return field_validator(field, mode="before")
-
-except ImportError:  # Pydantic v1
-    from pydantic import validator
-
-    def _before_validator(field: str):
-        return validator(field, pre=True, allow_reuse=True)
-
+from pydantic import Field, field_validator
 
 from .user import User
 from .score import Score
@@ -25,14 +11,8 @@ from .beatmap import BeatmapCompact
 def parse_match_times(match: dict) -> tuple[datetime, datetime | None]:
     """解析比赛起止时间，保留接口返回的时区偏移。"""
 
-    def parse(value: str) -> datetime:
-        # Python 3.10 的 fromisoformat 不支持 UTC 后缀 Z。
-        if value.endswith("Z"):
-            value = value[:-1] + "+00:00"
-        return datetime.fromisoformat(value)
-
     end = match.get("end_time")
-    return parse(match["start_time"]), parse(end) if end else None
+    return datetime.fromisoformat(match["start_time"]), datetime.fromisoformat(end) if end else None
 
 
 def normalize_mods(value) -> list[str]:
@@ -62,7 +42,7 @@ class Game(Base):
     scores: list[Score]
     team_type: str
 
-    @_before_validator("mods")
+    @field_validator("mods", mode="before")
     @classmethod
     def parse_mods(cls, v):
         return normalize_mods(v)
@@ -74,7 +54,7 @@ class Detail(Base):
 
 class Event(Base):
     id: int
-    game: Optional[Game] = None
+    game: Game | None = None
     detail: Detail
     timestamp: str
 

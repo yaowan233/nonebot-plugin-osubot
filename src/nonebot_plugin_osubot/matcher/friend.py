@@ -14,7 +14,7 @@
 
 import re
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 from typing import Literal
 
 from nonebot.typing import T_State
@@ -351,7 +351,7 @@ def _sort_friends(friends: list, sort: FriendSort | None) -> list:
             try:
                 value = datetime.fromisoformat(f.target.last_visit.replace("Z", "+00:00"))
                 if value.tzinfo is None:
-                    value = value.replace(tzinfo=timezone.utc)
+                    value = value.replace(tzinfo=UTC)
                 return value.timestamp()
             except ValueError:
                 return float("-inf")
