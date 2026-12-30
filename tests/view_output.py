@@ -336,8 +336,9 @@ async def test_recommend_synthetic(app: App, monkeypatch, mode):
     )
     picture = await drawing.draw_recommend(data, "Sample player", "")
     with Image.open(BytesIO(picture)) as image:
-        assert image.width == 1080
-        assert image.height == 108 + 20 + (10 * 96 + 9 * 9) + 18 + 35
+        # 20 张单行标题卡片排成 4 行，每行 5 张。
+        assert image.width == 1800
+        assert image.height == 386 + 4 * 275 + 3 * 21 + 48
         image.verify()
     (OUT / f"recommend_{mode}_synthetic.jpg").write_bytes(picture)
 
