@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import random
 from collections.abc import Awaitable, Callable
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 from email.utils import parsedate_to_datetime
 from functools import wraps
 from typing import ParamSpec, TypeVar
@@ -95,8 +95,8 @@ class RetryPolicy:
             try:
                 target = parsedate_to_datetime(value)
                 if target.tzinfo is None:
-                    target = target.replace(tzinfo=timezone.utc)
-                return max(0.0, (target - datetime.now(timezone.utc)).total_seconds())
+                    target = target.replace(tzinfo=UTC)
+                return max(0.0, (target - datetime.now(UTC)).total_seconds())
             except (TypeError, ValueError, OverflowError):
                 return None
 

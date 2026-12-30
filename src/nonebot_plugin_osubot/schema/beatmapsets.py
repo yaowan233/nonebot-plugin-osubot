@@ -1,5 +1,3 @@
-from typing import Optional
-
 from pydantic import Field
 
 from .beatmap import Gds
@@ -19,13 +17,13 @@ class BidData(Base):
     count_circles: int
     count_sliders: int
     count_spinners: int
-    max_combo: Optional[int] = None
+    max_combo: int | None = None
     playcount: int
     passcount: int
-    checksum: Optional[str] = None
-    user_id: Optional[int] = None
-    owners: Optional[list[Gds]] = None
-    top_tag_ids: Optional[list[dict]] = None
+    checksum: str | None = None
+    user_id: int | None = None
+    owners: list[Gds] | None = None
+    top_tag_ids: list[dict] | None = None
 
 
 class BeatmapSets(Base):
@@ -39,13 +37,13 @@ class BeatmapSets(Base):
     user_id: int
     source: str
     last_updated: str
-    ranked_date: Optional[str]
+    ranked_date: str | None
     bpm: float
     favourite_count: int
-    play_count: Optional[int] = None
-    ratings: Optional[list[int]] = None
-    pack_tags: Optional[list[str]] = None
-    hype: Optional[dict[str, int]] = None
+    play_count: int | None = None
+    ratings: list[int] | None = None
+    pack_tags: list[str] | None = None
+    hype: dict[str, int] | None = None
     video: bool
     storyboard: bool
     tags: str
@@ -54,8 +52,8 @@ class BeatmapSets(Base):
     beatmaps: list[BidData]
     current_nominations: list[dict] = Field(default_factory=list)
     related_users: list[dict] = Field(default_factory=list)
-    related_tags: Optional[list[dict]] = None
-    nominations_summary: Optional[dict] = None
+    related_tags: list[dict] | None = None
+    nominations_summary: dict | None = None
 
 
 GENRE_NAMES = {

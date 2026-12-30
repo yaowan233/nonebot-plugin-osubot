@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 from typing import Protocol
 
 from nonebot_plugin_orm import get_session
@@ -25,13 +24,6 @@ class ScoreHistoryStore(Protocol):
     async def save(self, scores: list[UnifiedScore]) -> int: ...
 
     async def find(self, user_id: int, beatmap_id: int, ruleset_id: int) -> list[UnifiedScore]: ...
-
-
-def _serialize_score(score: UnifiedScore) -> str:
-    exclude = {"beatmapset"}
-    if hasattr(score, "model_dump_json"):
-        return score.model_dump_json(exclude=exclude)
-    return score.json(exclude=exclude)
 
 
 class SqlScoreHistoryStore:
@@ -60,7 +52,7 @@ class SqlScoreHistoryStore:
                 beatmap_id=score.beatmap.id,
                 ruleset_id=score.ruleset_id,
                 ended_at=score.ended_at,
-                payload=_serialize_score(score),
+                payload=score.model_dump_json(exclude={"beatmapset"}),
             )
 
         async with get_session() as session:
@@ -107,7 +99,7 @@ class SqlScoreHistoryStore:
                     .order_by(ScoreHistoryData.ended_at.desc())
                 )
             ).all()
-        return [UnifiedScore(**json.loads(row.payload)) for row in rows]
+        return [UnifiedScore.model_validate_json(row.payload) for row in rows]
 
 
 score_history_store: ScoreHistoryStore = SqlScoreHistoryStore()

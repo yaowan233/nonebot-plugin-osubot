@@ -1,5 +1,4 @@
 from datetime import date, datetime
-from typing import Optional
 
 from sqlalchemy import BigInteger, Boolean, Date, DateTime, Float, Index, Integer, SmallInteger, Text
 from sqlalchemy.orm import Mapped, mapped_column
@@ -14,7 +13,7 @@ class UserData(Model):
     osu_name: Mapped[str] = mapped_column(Text)
     osu_mode: Mapped[int] = mapped_column(Integer)
     # 已弃用：仅保留该列以兼容现有数据库，查询逻辑不再读取它。
-    lazer_mode: Mapped[Optional[bool]] = mapped_column(Boolean, default=True)
+    lazer_mode: Mapped[bool | None] = mapped_column(Boolean, default=True)
 
 
 class InfoData(Model):
@@ -29,25 +28,25 @@ class InfoData(Model):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     osu_id: Mapped[int] = mapped_column(Integer)
-    c_rank: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
-    g_rank: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    c_rank: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    g_rank: Mapped[int | None] = mapped_column(Integer, nullable=True)
     pp: Mapped[float] = mapped_column(Float)
     acc: Mapped[float] = mapped_column(Float)
     pc: Mapped[int] = mapped_column(Integer)
     count: Mapped[int] = mapped_column(Integer)
     osu_mode: Mapped[int] = mapped_column(Integer)
     date: Mapped[date] = mapped_column(Date)
-    ranked_score: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
-    total_score: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
-    max_combo: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
-    count_xh: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
-    count_x: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
-    count_sh: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
-    count_s: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
-    count_a: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
-    replays: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
-    play_time: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
-    badge_count: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    ranked_score: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    total_score: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    max_combo: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    count_xh: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    count_x: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    count_sh: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    count_s: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    count_a: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    replays: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    play_time: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    badge_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
 
 class SbUserData(Model):
@@ -102,4 +101,4 @@ class UserOAuthData(Model):
     osu_name: Mapped[str] = mapped_column(Text)
     access_token: Mapped[str] = mapped_column(Text)
     refresh_token: Mapped[str] = mapped_column(Text)
-    token_expires_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    token_expires_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)

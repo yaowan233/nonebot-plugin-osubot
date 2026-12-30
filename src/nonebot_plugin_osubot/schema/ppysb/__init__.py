@@ -1,5 +1,3 @@
-from typing import Optional
-
 from pydantic import BaseModel
 
 
@@ -33,19 +31,19 @@ class Score(BaseModel):
     acc: float
     max_combo: int
     mods: int
-    n300: Optional[int] = 0
-    n100: Optional[int] = 0
-    n50: Optional[int] = 0
-    nmiss: Optional[int] = 0
-    ngeki: Optional[int] = 0
-    nkatu: Optional[int] = 0
+    n300: int | None = 0
+    n100: int | None = 0
+    n50: int | None = 0
+    nmiss: int | None = 0
+    ngeki: int | None = 0
+    nkatu: int | None = 0
     grade: str
     status: int
     mode: int
     play_time: str
     time_elapsed: int
     perfect: int
-    beatmap: Optional[Beatmap] = None
+    beatmap: Beatmap | None = None
 
 
 class ScoresResponse(BaseModel):

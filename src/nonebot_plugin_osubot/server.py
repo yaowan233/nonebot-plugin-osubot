@@ -3,7 +3,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from enum import Enum, IntEnum
+from enum import IntEnum, StrEnum
 from types import MappingProxyType
 from typing import Literal
 
@@ -18,13 +18,13 @@ class Ruleset(IntEnum):
     MANIA = 3
 
 
-class ModeVariant(str, Enum):
+class ModeVariant(StrEnum):
     STANDARD = "standard"
     RELAX = "relax"
     AUTOPILOT = "autopilot"
 
 
-class RelaxEncoding(str, Enum):
+class RelaxEncoding(StrEnum):
     NONE = "none"
     RULESET_ID = "ruleset_id"
     MOD = "mod"
@@ -123,7 +123,7 @@ STANDARD_MODES = frozenset(PlayMode(ruleset) for ruleset in Ruleset)
 PRIVATE_MODES = frozenset(PlayMode(ruleset, variant) for ruleset, variant, _key in _MODE_BY_ID.values())
 
 
-class ServerFeature(str, Enum):
+class ServerFeature(StrEnum):
     USER_INFO = "user_info"
     USER_SCORES = "user_scores"
     MAP_SCORES = "map_scores"

@@ -2,7 +2,6 @@ import asyncio
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from io import BytesIO
-from typing import Union
 
 from PIL import Image, UnidentifiedImageError
 
@@ -58,7 +57,7 @@ async def _background_bytes(mapid, setid, cover, prefetch):
         await asyncio.gather(early, named, return_exceptions=True)
 
 
-async def get_bg(mapid: Union[str, int], setid: int = None, prefetch: BackgroundPrefetch | None = None) -> Image.Image:
+async def get_bg(mapid: str | int, setid: int = None, prefetch: BackgroundPrefetch | None = None) -> Image.Image:
     if not setid:
         info = await osu_api("map", map_id=mapid)
         setid: int = info["beatmapset_id"]

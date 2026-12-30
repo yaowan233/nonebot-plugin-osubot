@@ -5,16 +5,16 @@ from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 from email.utils import parsedate_to_datetime
-from enum import Enum
+from enum import StrEnum
 from time import monotonic
 
 import httpx
 from nonebot.log import logger
 
 
-class RequestPriority(str, Enum):
+class RequestPriority(StrEnum):
     FOREGROUND = "foreground"
     BACKGROUND = "background"
 
@@ -144,7 +144,7 @@ class OsuApiScheduler:
                 raise ApiQueueFull("osu! API background queue is full") from error
             try:
                 await asyncio.wait_for(queue.put(item), timeout=self._queue_wait_timeout)
-            except asyncio.TimeoutError as timeout:
+            except TimeoutError as timeout:
                 raise ApiQueueFull("osu! API foreground queue is full") from timeout
             except asyncio.CancelledError:
                 item.future.cancel()
@@ -279,8 +279,8 @@ class OsuApiScheduler:
                 try:
                     target = parsedate_to_datetime(value)
                     if target.tzinfo is None:
-                        target = target.replace(tzinfo=timezone.utc)
-                    return max(0.0, (target - datetime.now(timezone.utc)).total_seconds())
+                        target = target.replace(tzinfo=UTC)
+                    return max(0.0, (target - datetime.now(UTC)).total_seconds())
                 except (TypeError, ValueError, OverflowError):
                     logger.debug(f"无法解析 osu! API Retry-After: {value}")
         return self._retry_base_delay * 2**attempt

@@ -1,4 +1,4 @@
-from typing import Literal, Optional
+from typing import Literal
 
 from .user import User
 from .basemodel import Base
@@ -29,27 +29,27 @@ class BeatmapsetCompact(Base):
     source: str
     title: str
     title_unicode: str
-    beatmapset_id: Optional[int] = None
+    beatmapset_id: int | None = None
     user_id: int
     status: str
     video: bool
-    converts: Optional[str] = None
-    description: Optional[str] = None
-    has_favourited: Optional[bool] = None
+    converts: str | None = None
+    description: str | None = None
+    has_favourited: bool | None = None
     language: str | dict | None = None
-    genre_id: Optional[int] = None
-    language_id: Optional[int] = None
+    genre_id: int | None = None
+    language_id: int | None = None
     aliases: list[str] | None = None
-    tags: Optional[str] = None
-    user: Optional[User] = None
-    total_length: Optional[int] = None
+    tags: str | None = None
+    user: User | None = None
+    total_length: int | None = None
 
 
 class Beatmapset(BeatmapsetCompact):
-    bpm: Optional[float] = None
-    can_be_hyped: Optional[bool] = None
-    ranked: Optional[int] = None
-    ranked_date: Optional[str] = None
+    bpm: float | None = None
+    can_be_hyped: bool | None = None
+    ranked: int | None = None
+    ranked_date: str | None = None
 
 
 class BeatmapCompact(Base):
@@ -60,47 +60,47 @@ class BeatmapCompact(Base):
     缺失值由上游 draw 层通过 /beatmaps/{id} 完整谱面兜底。
     """
 
-    owners: Optional[list[Gds]] = None
-    beatmapset_id: Optional[int] = None
-    difficulty_rating: Optional[float] = None
+    owners: list[Gds] | None = None
+    beatmapset_id: int | None = None
+    difficulty_rating: float | None = None
     id: int
-    mode: Optional[Literal["fruits", "mania", "osu", "taiko"]] = None
-    status: Optional[str] = None
-    total_length: Optional[float] = None
-    user_id: Optional[int] = None
-    version: Optional[str] = None
-    beatmapset: Optional[Beatmapset] = None
-    checksum: Optional[str] = None
-    max_combo: Optional[int] = None
-    accuracy: Optional[float] = None
-    ar: Optional[float] = None
-    bpm: Optional[float] = None
-    convert: Optional[bool] = None
-    count_circles: Optional[int] = None
-    count_sliders: Optional[int] = None
-    count_spinners: Optional[int] = None
-    cs: Optional[float] = None
-    drain: Optional[float] = None
-    hit_length: Optional[int] = None
-    is_scoreable: Optional[bool] = None
-    last_updated: Optional[str] = None
-    mode_int: Optional[int] = None
-    passcount: Optional[int] = None
-    playcount: Optional[int] = None
-    ranked: Optional[int] = None
-    url: Optional[str] = None
+    mode: Literal["fruits", "mania", "osu", "taiko"] | None = None
+    status: str | None = None
+    total_length: float | None = None
+    user_id: int | None = None
+    version: str | None = None
+    beatmapset: Beatmapset | None = None
+    checksum: str | None = None
+    max_combo: int | None = None
+    accuracy: float | None = None
+    ar: float | None = None
+    bpm: float | None = None
+    convert: bool | None = None
+    count_circles: int | None = None
+    count_sliders: int | None = None
+    count_spinners: int | None = None
+    cs: float | None = None
+    drain: float | None = None
+    hit_length: int | None = None
+    is_scoreable: bool | None = None
+    last_updated: str | None = None
+    mode_int: int | None = None
+    passcount: int | None = None
+    playcount: int | None = None
+    ranked: int | None = None
+    url: str | None = None
 
 
 class Beatmap(BeatmapCompact):
     accuracy: float
     ar: float
-    bpm: Optional[float] = None
+    bpm: float | None = None
     convert: bool
     count_circles: int
     count_sliders: int
     count_spinners: int
     cs: float
-    deleted_at: Optional[str] = None
+    deleted_at: str | None = None
     drain: float
     hit_length: int
     is_scoreable: bool

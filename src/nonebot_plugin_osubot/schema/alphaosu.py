@@ -1,5 +1,3 @@
-from typing import Optional
-
 from pydantic import Field
 
 from .basemodel import Base
@@ -18,14 +16,14 @@ class RecommendItem(Base):
     artist: str = ""
     version: str = ""
     beatmapset_id: int = 0
-    url: Optional[str] = None
-    evidence_count: Optional[int] = None
-    target: Optional[str] = None
-    weighted_gain: Optional[float] = None
+    url: str | None = None
+    evidence_count: int | None = None
+    target: str | None = None
+    weighted_gain: float | None = None
     evidence_line: str = ""
-    bpm: Optional[float] = None
-    duration_seconds: Optional[float] = None
-    key_count: Optional[int] = None
+    bpm: float | None = None
+    duration_seconds: float | None = None
+    key_count: int | None = None
     feature_values: dict[str, float] = Field(default_factory=dict)
 
 
@@ -36,14 +34,14 @@ class RecommendSection(Base):
 
 
 class RecommendData(Base):
-    player_id: Optional[int] = None
-    mode: Optional[str] = None
-    target: Optional[str] = None
-    recommendations: Optional[list[RecommendItem]] = None
-    sections: Optional[list[RecommendSection]] = None
-    detail: Optional[str] = None
+    player_id: int | None = None
+    mode: str | None = None
+    target: str | None = None
+    recommendations: list[RecommendItem] | None = None
+    sections: list[RecommendSection] | None = None
+    detail: str | None = None
     applied_filters: dict = Field(default_factory=dict)
-    empty_reason: Optional[str] = None
+    empty_reason: str | None = None
 
     @property
     def empty_message(self) -> str | None:

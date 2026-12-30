@@ -1,5 +1,3 @@
-from typing import Optional
-
 from .utils import GM
 from .mods import clock_rate
 from .schema import Beatmap
@@ -41,7 +39,7 @@ def modify_od(base_od, speed_mul, multiplier, *, clamp=True):
     return od
 
 
-def with_mods(mapinfo: Beatmap, scoreinfo: Optional[UnifiedScore], mods: list[Mod]):
+def with_mods(mapinfo: Beatmap, scoreinfo: UnifiedScore | None, mods: list[Mod]):
     speed_mul = clock_rate(mods)
     if speed_mul != 1:
         if mapinfo.bpm is not None:

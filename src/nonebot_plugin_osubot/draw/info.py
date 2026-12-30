@@ -1,6 +1,5 @@
 import asyncio
 import hashlib
-from typing import Union
 from datetime import date, datetime, timedelta
 
 from PIL import Image
@@ -68,7 +67,7 @@ async def _profile_background(info: UnifiedUser, source: str) -> str | None:
 
 
 async def draw_info(
-    uid: Union[int, str],
+    uid: int | str,
     mode: str,
     day: int,
     source: str,

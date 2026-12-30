@@ -4,7 +4,6 @@ import random
 import datetime
 from io import BytesIO
 from pathlib import Path
-from typing import Union, Optional
 
 import numpy as np
 from PIL.ImageFile import ImageFile
@@ -23,7 +22,7 @@ from ..file import map_path, download_osu, get_projectimg, user_cache_path, team
 
 
 async def gather_or_cancel(*jobs):
-    """Cancel sibling downloads on failure, preserving the original exception on Python 3.10."""
+    """Cancel sibling downloads on failure, preserving the original exception."""
     tasks = [asyncio.ensure_future(job) for job in jobs]
     try:
         return await asyncio.gather(*tasks)
@@ -77,7 +76,7 @@ def draw_fillet2(img, radii):
     return img
 
 
-def info_calc(n1: Optional[float], n2: Optional[float], rank: bool = False, pp: bool = False):
+def info_calc(n1: float | None, n2: float | None, rank: bool = False, pp: bool = False):
     if not n1 or not n2:
         return "", 0
     num = n1 - n2
@@ -139,7 +138,7 @@ def draw_acc(img: Image, acc: float, mode: int):
     return img
 
 
-async def crop_bg(size: tuple[int, int], path: Union[str, Path, BytesIO, Image.Image]):
+async def crop_bg(size: tuple[int, int], path: str | Path | BytesIO | Image.Image):
     if not isinstance(path, Image.Image):
         try:
             bg = Image.open(path).convert("RGBA")
@@ -434,12 +433,12 @@ async def process_user_avatar_with_gif(
 
 async def handle_team_image(
     base_image: Image.Image,
-    draw_context: Optional[ImageDraw.Draw],
+    draw_context: ImageDraw.ImageDraw | None,
     info,
     position: tuple[int, int],
     size: tuple[int, int],
-    text_position: Optional[tuple[int, int]] = None,
-    text_font: Optional[object] = None,
+    text_position: tuple[int, int] | None = None,
+    text_font: object | None = None,
 ) -> None:
     """
     Download and composite team flag image onto the base image, optionally drawing team name.

@@ -1,18 +1,17 @@
 from pathlib import Path
-from typing import Union, Optional
 
 from pydantic import BaseModel, Field
 
 
 class Config(BaseModel):
     osu_disabled_commands: set[str] = Field(default_factory=set)
-    osu_client: Optional[int] = None
-    osu_key: Optional[str] = None
-    osu_proxy: Optional[Union[str, dict]] = None
+    osu_client: int | None = None
+    osu_key: str | None = None
+    osu_proxy: str | dict | None = None
     # g0v0（咕哦服）服务器配置：与官方 osu! API 并列的第二个数据源（&gu 后缀）。
     g0v0_api_base: str = "https://lazer-api.g0v0.top"
-    g0v0_client: Optional[int] = None
-    g0v0_key: Optional[str] = None
+    g0v0_client: int | None = None
+    g0v0_key: str | None = None
     osutrack_enabled: bool = True
     osutrack_default_days: int = 365
     osu_recommend_api: str = "https://mayumi.xyz"
@@ -22,8 +21,8 @@ class Config(BaseModel):
     osu_recommend_result_limit: int = 20
     osu_recommend_cache_ttl: float = Field(default=120, ge=0, le=3600)
     osu_recommend_asset_timeout: float = Field(default=6, gt=0, le=30)
-    osu_preview_taiko_skin_path: Optional[Path] = None
-    osu_preview_ffmpeg_path: Optional[Path] = None
+    osu_preview_taiko_skin_path: Path | None = None
+    osu_preview_ffmpeg_path: Path | None = None
     osu_preview_full_scale: float = 0.75
     osu_preview_full_frame_interval: int = 30
     osu_preview_taiko_full_scale: float = 0.5

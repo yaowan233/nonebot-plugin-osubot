@@ -10,7 +10,7 @@ from io import BytesIO
 from pathlib import Path
 from functools import lru_cache
 from dataclasses import dataclass
-from typing import TypeVar, Optional
+from typing import TypeVar
 from collections.abc import Callable, Sequence, Awaitable
 
 from nonebot.log import logger
@@ -424,9 +424,9 @@ async def _core_bytes(
     bid: int,
     source_mode: int | None,
     target_mode: int | None,
-    mods: Optional[Sequence[str]],
+    mods: Sequence[str] | None,
     fmt: PreviewFormat = "gif",
-    time_range: Optional[str] = None,
+    time_range: str | None = None,
 ) -> bytes:
     p = await render_with_core(
         bid,
@@ -443,7 +443,7 @@ async def _core_full_video(
     bid: int,
     source_mode: int | None,
     target_mode: int | None,
-    mods: Optional[Sequence[str]],
+    mods: Sequence[str] | None,
 ) -> Path:
     path = await render_with_core(
         bid,
@@ -493,7 +493,7 @@ async def draw_osu_preview(
     beatmapset_id: int,
     full: bool = False,
     target_mode: int | None = None,
-    mods: Optional[Sequence[str]] = None,
+    mods: Sequence[str] | None = None,
     source_mode: int | None = None,
 ) -> bytes | Path:
     """Render GIF bytes or a complete MP4 with an automatic legacy fallback."""
@@ -518,7 +518,7 @@ async def draw_full_osu_preview(
     beatmapset_id: int,
     progress_callback: Callable[[float], Awaitable[None]] | None = None,
     target_mode: int | None = None,
-    mods: Optional[Sequence[str]] = None,
+    mods: Sequence[str] | None = None,
     source_mode: int | None = None,
     total_length: float | None = None,
 ) -> Path:
@@ -576,8 +576,8 @@ async def render_preview(
     mode: int,
     *,
     fmt: PreviewFormat = "png",
-    mods: Optional[Sequence[str]] = None,
-    time_range: Optional[str] = None,
+    mods: Sequence[str] | None = None,
+    time_range: str | None = None,
     progress_callback: Callable[[float], Awaitable[None]] | None = None,
     source_mode: int | None = None,
     full_image: bool = False,
