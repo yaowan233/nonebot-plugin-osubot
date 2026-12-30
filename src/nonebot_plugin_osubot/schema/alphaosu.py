@@ -14,6 +14,9 @@ class RecommendItem(Base):
     pred_acc: float
     final_score: float
     title: str
+    song_title: str = ""
+    artist: str = ""
+    version: str = ""
     beatmapset_id: int = 0
     url: Optional[str] = None
     evidence_count: Optional[int] = None

@@ -561,8 +561,8 @@ RATING_MODULE = "nonebot_plugin_osubot.matcher.rating"
 
 
 @pytest.mark.asyncio
-async def test_rating_success(app: App):
-    """/rating <arg>：调用 draw_rating 并回复图片。"""
+@pytest.mark.parametrize(("command", "expected_id"), [("/mra", "114514"), ("/rating 222", "222")])
+async def test_rating_success(app: App, command, expected_id):
     try:
         from nonebot_plugin_osubot.matcher.rating import rating
     except ImportError:
@@ -572,9 +572,12 @@ async def test_rating_success(app: App):
 
     FAKE_IMG = b"FAKE_RATING"
 
-    event = fake_group_message_event_v11(message=Message("/rating testuser"))
+    from nonebot_plugin_osubot.matcher.map_context import remember_match, get_last_match_id
 
-    with patch(f"{RATING_MODULE}.draw_rating", new=AsyncMock(return_value=FAKE_IMG)):
+    remember_match(fake_group_message_event_v11(user_id=2), "114514")
+    event = fake_group_message_event_v11(user_id=3, message=Message(command))
+
+    with patch(f"{RATING_MODULE}.draw_rating", new=AsyncMock(return_value=FAKE_IMG)) as draw:
         async with app.test_matcher(rating) as ctx:
             adapter = nonebot.get_adapter(OnebotV11Adapter)
             bot = ctx.create_bot(base=Bot, adapter=adapter)
@@ -590,3 +593,6 @@ async def test_rating_success(app: App):
                 result={"message_id": 1},
             )
             ctx.should_finished()
+    draw.assert_awaited_once_with(expected_id)
+    assert get_last_match_id(fake_group_message_event_v11(user_id=4)) == expected_id
+    assert get_last_match_id(fake_group_message_event_v11(group_id=1)) is None

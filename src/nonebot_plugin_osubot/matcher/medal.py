@@ -4,39 +4,25 @@ from html import unescape
 from pathlib import Path
 from datetime import datetime
 
-from nonebot import on_command
-from nonebot.matcher import Matcher
-from nonebot.params import CommandArg
-from nonebot.internal.adapter import Event, Message
+from nonebot.internal.adapter import Event
 from nonebot.log import logger
-from nonebot_plugin_alconna import UniMessage
+from nonebot_plugin_alconna import AlconnaMatcher, UniMessage
 from nonebot_plugin_orm import get_session
 from sqlalchemy import select
 
+from .registration import CommandArgs, osu_command
 from ..api import Achievement, fetch_achievements_catalog, get_user_achievements
 from ..database import UserData
 from ..draw.medal import AchievementRenderRow, draw_achievements
-from ..utils import NGM
+from ..utils import NGM, parse_mode
 
 medal_data_path = Path(__file__).parent.parent / "osufile" / "medals" / "medals.json"
 with open(medal_data_path, encoding="utf-8") as file:
     medal_json = json.load(file)
 
-medal = on_command("medal", aliases={"md", "成就"}, priority=11, block=True)
-myach = on_command("myach", aliases={"ma", "myachievement", "我的成就"}, priority=11, block=True)
-achrec = on_command("achrec", aliases={"ar", "成就推荐", "推荐成就"}, priority=11, block=True)
-
-# 模式名 → osu! API mode 参数
-_MODE_MAP = {
-    "o": "osu",
-    "t": "taiko",
-    "c": "fruits",
-    "m": "mania",
-    "osu": "osu",
-    "taiko": "taiko",
-    "catch": "fruits",
-    "mania": "mania",
-}
+medal = osu_command("medal", aliases={"md", "成就"})
+myach = osu_command("myach", aliases={"ma", "myachievement", "我的成就"})
+achrec = osu_command("achrec", aliases={"ar", "成就推荐", "推荐成就"})
 
 
 def _strip_medal_html(text: str) -> str:
@@ -131,8 +117,8 @@ async def _get_bound_user(qq: str) -> UserData | None:
 
 async def _get_bound_achievement_request(
     event: Event,
-    arg: Message,
-    matcher: type[Matcher],
+    arg: UniMessage,
+    matcher: type[AlconnaMatcher],
 ) -> tuple[int, str, list[dict]]:
     user_data = await _get_bound_user(event.get_user_id())
     if not user_data:
@@ -140,7 +126,10 @@ async def _get_bound_achievement_request(
 
     uid = user_data.osu_id
     mode_arg = arg.extract_plain_text().strip().lower()
-    mode = _MODE_MAP.get(mode_arg, "osu") if mode_arg else NGM.get(str(user_data.osu_mode), "osu")
+    mode_key = parse_mode(mode_arg.lstrip(":：").strip() if mode_arg else user_data.osu_mode)
+    if mode_key is None:
+        await matcher.finish("模式应为 std、taiko、catch、mania，或数字 0-3")
+    mode = NGM[mode_key]
     try:
         achievements = await get_user_achievements(uid, mode)
     except Exception as e:
@@ -150,7 +139,7 @@ async def _get_bound_achievement_request(
 
 
 async def _render_achievement_rows(
-    matcher: type[Matcher],
+    matcher: type[AlconnaMatcher],
     *,
     uid: int,
     title: str,
@@ -179,7 +168,7 @@ async def _render_achievement_rows(
 # /md <成就名>：查询单个成就达成方式
 # ===========================================================================
 @medal.handle()
-async def _(msg: Message = CommandArg()):
+async def _(msg: CommandArgs):
     name = msg.extract_plain_text().strip()
     if not name:
         await medal.finish("用法：/md <成就名>，例如 /md 500 Combo、/md Rising Star")
@@ -246,7 +235,7 @@ async def _(msg: Message = CommandArg()):
 # /myach [模式]：查询已绑定用户已获得的成就
 # ===========================================================================
 @myach.handle()
-async def _(event: Event, arg: Message = CommandArg()):
+async def _(event: Event, arg: CommandArgs):
     uid, mode, achievements = await _get_bound_achievement_request(event, arg, myach)
 
     if not achievements:
@@ -284,7 +273,7 @@ async def _(event: Event, arg: Message = CommandArg()):
 # /achrec [模式]：根据已获得成就推荐未获得的成就
 # ===========================================================================
 @achrec.handle()
-async def _(event: Event, arg: Message = CommandArg()):
+async def _(event: Event, arg: CommandArgs):
     uid, mode, achievements = await _get_bound_achievement_request(event, arg, achrec)
 
     # 全量目录

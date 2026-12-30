@@ -1,13 +1,11 @@
 from pathlib import Path
 
-from nonebot import on_command
-from nonebot.params import CommandArg
-from nonebot.internal.adapter import Message
 from nonebot_plugin_alconna import UniMessage
 
+from .registration import CommandArgs, osu_command
 from ..help_data import HELP_TOPICS, TOPIC_ALIASES, TOPIC_LABELS, get_command_help
 
-osu_help = on_command("osuhelp", aliases={"oh", "OSUBot", "osubot", "osu帮助"}, priority=11, block=True)
+osu_help = osu_command("osuhelp", aliases={"h", "oh", "OSUBot", "osubot", "osu帮助"})
 
 with open(Path(__file__).parent.parent / "osufile" / "detail.png", "rb") as f:
     img2 = f.read()
@@ -16,7 +14,7 @@ img1 = img2
 
 
 @osu_help.handle()
-async def _help(arg: Message = CommandArg()):
+async def _help(arg: CommandArgs):
     arg = arg.extract_plain_text().strip().lower().lstrip("/")
     if arg in {"detail", "详细", "详情"}:
         await UniMessage.image(raw=img2).finish(reply_to=True)

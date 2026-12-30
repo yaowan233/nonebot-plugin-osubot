@@ -1,11 +1,11 @@
 from nonebot.typing import T_State
-from nonebot import on_command
 from nonebot_plugin_alconna import UniMessage
 
+from .registration import osu_command
 from .utils import split_msg
 from ..file import user_cache_path
 
-update_info = on_command("update", priority=11, block=True, aliases={"更新信息"})
+update_info = osu_command("update", aliases={"更新信息"})
 
 
 @update_info.handle(parameterless=[split_msg()])

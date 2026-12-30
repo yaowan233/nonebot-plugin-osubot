@@ -1,10 +1,10 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from .pp import get_osu_calculator
+from .pp import get_osu_calculator, performance_components
 
 from .schema.score import Mod
 
@@ -35,6 +35,7 @@ class PerformancePoint:
     pp: float
     stars: float
     max_combo: int
+    components: dict[str, float] = field(default_factory=dict, compare=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -139,6 +140,8 @@ def calculate_performance_scenarios(
     mode: int,
     mods: Iterable[Mod | str],
     scenarios: Sequence[PerformanceScenario],
+    *,
+    components_at: float | None = None,
 ) -> tuple[PerformancePoint, ...]:
     """Calculate several scenarios while sharing decoded map and difficulty data."""
     if not scenarios:
@@ -184,12 +187,13 @@ def calculate_performance_scenarios(
                 "combo": scenario.combo,
             }
         )
-    results = calculator.calculate_many(requests)
+    results = calculator.calculate_many(requests, reading_at=components_at)
     points = []
     for scenario, result in zip(scenarios, results):
         if scenario.combo is not None and scenario.combo > result.max_combo:
             raise PerformanceScenarioError(f"combo 不能超过最大连击 {result.max_combo}")
-        points.append(PerformancePoint(scenario.accuracy, result.pp, result.stars, result.max_combo))
+        components = performance_components(result, mode) if scenario.accuracy == components_at else {}
+        points.append(PerformancePoint(scenario.accuracy, result.pp, result.stars, result.max_combo, components))
 
     return tuple(points)
 
@@ -202,7 +206,7 @@ def calculate_performance_report(
 ) -> PerformanceReport:
     accuracies = sorted({*SCENARIO_ACCURACIES, scenario.accuracy})
     scenarios = tuple(scenario.with_accuracy(accuracy) for accuracy in accuracies)
-    points = calculate_performance_scenarios(path, mode, mods, scenarios)
+    points = calculate_performance_scenarios(path, mode, mods, scenarios, components_at=scenario.accuracy)
     requested = points[accuracies.index(scenario.accuracy)]
     return PerformanceReport(scenario=scenario, requested=requested, points=points)
 

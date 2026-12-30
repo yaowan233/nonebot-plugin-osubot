@@ -7,20 +7,21 @@ from __future__ import annotations
 
 from io import BytesIO
 
-from .svg_components import fitted_text, image, text
+from . import card_page as page
+from .player_card import headline
+from .svg_components import text
 from .svg_render import render_svg_jpeg_async
 
 
-WIDTH = 1280
-HEIGHT = 760
-PINK = "#e6377a"
-TEAL = "#168b94"
-INK = "#101824"
-MUTED = "#727e87"
-PLOT_LEFT = 128.0
-PLOT_RIGHT = 1158.0
-PLOT_TOP = 382.0
-PLOT_BOTTOM = 642.0
+WIDTH = page.WIDTH
+PINK = page.ACCENT
+TEAL = page.TEAL
+PLOT_LEFT = 170.0
+PLOT_RIGHT = WIDTH - 162.0
+CHART_TOP = page.CONTENT_TOP + 114 + page.GAP
+PLOT_TOP = CHART_TOP + 106.0
+PLOT_BOTTOM = PLOT_TOP + 374.0
+HEIGHT = int(PLOT_BOTTOM) + 76 + page.MARGIN
 
 
 def _number(value: object, digits: int = 0) -> str:
@@ -85,9 +86,9 @@ def _axis_labels(pp_bounds: tuple[float, float], rank_bounds: tuple[float, float
         rank_value = rank_bounds[0] + ratio * (rank_bounds[1] - rank_bounds[0])
         parts.extend(
             [
-                f'<line x1="{PLOT_LEFT}" y1="{y:.2f}" x2="{PLOT_RIGHT}" y2="{y:.2f}" stroke="#d9dfe1" stroke-width="1"/>',
-                text(PLOT_LEFT - 13, y + 4, _number(pp_value), 10, fill="#35434e", anchor="end"),
-                text(PLOT_RIGHT + 13, y + 4, f"#{_number(rank_value)}", 10, fill="#35434e"),
+                f'<line x1="{PLOT_LEFT}" y1="{y:.2f}" x2="{PLOT_RIGHT}" y2="{y:.2f}" stroke="#e8e4eb" stroke-width="1.5"/>',
+                text(PLOT_LEFT - 13, y + 6, _number(pp_value), 17, fill=PINK, role="pp-tick", anchor="end"),
+                text(PLOT_RIGHT + 13, y + 6, f"#{_number(rank_value)}", 17, fill=TEAL, role="rank-tick"),
             ]
         )
     return "".join(parts)
@@ -102,7 +103,7 @@ def _date_labels(dates: list[str]) -> str:
     else:
         indices = sorted({round(index * (len(dates) - 1) / (label_count - 1)) for index in range(label_count)})
     return "".join(
-        text(_x(index, len(dates)), 670, _date_label(dates[index]), 10, fill="#758089", anchor="middle")
+        text(_x(index, len(dates)), PLOT_BOTTOM + 41, _date_label(dates[index]), 17, fill=page.SUBTLE, anchor="middle")
         for index in indices
     )
 
@@ -112,6 +113,10 @@ def _chart(data: dict) -> str:
     pp_values = [float(value) for value in data.get("pp_values") or []]
     rank_values = [value if value is None else int(value) for value in data.get("rank_display_values") or []]
     visible_ranks = [float(value) for value in rank_values if value is not None]
+    if not pp_values or not visible_ranks:
+        return page.panel(page.MARGIN, CHART_TOP, page.CONTENT_WIDTH, HEIGHT - CHART_TOP - page.MARGIN) + text(
+            WIDTH / 2, (CHART_TOP + HEIGHT) / 2, "暂无数据", 20, anchor="middle", fill=page.SUBTLE
+        )
     pp_bounds = _bounds(pp_values)
     rank_bounds = _bounds(visible_ranks)
     pp_points = _points(pp_values, *pp_bounds)
@@ -132,94 +137,77 @@ def _chart(data: dict) -> str:
         marker_x = _x(rank_start_index, len(dates))
         rank_marker = (
             f'<line data-role="rank-window-start" x1="{marker_x:.2f}" y1="{PLOT_TOP}" x2="{marker_x:.2f}" y2="{PLOT_BOTTOM}" '
-            'stroke="#168b94" stroke-opacity=".35" stroke-dasharray="4 5"/>'
+            f'stroke="{TEAL}" stroke-opacity=".55" stroke-dasharray="6 6"/>'
+            + text(
+                marker_x,
+                PLOT_TOP - 16,
+                _date_label(data.get("rank_window_start") or dates[rank_start_index]),
+                16,
+                fill=TEAL,
+                anchor="middle",
+                role="rank-window-label",
+            )
         )
+    title_y = CHART_TOP + 51
     parts = [
-        '<rect x="44" y="318" width="1192" height="380" fill="#ffffff" stroke="#d3d8da"/>',
-        text(64, 350, "PP 与全球排名变化", 12, fill=INK, weight=700),
-        '<line x1="895" y1="345" x2="913" y2="345" stroke="#e6377a" stroke-width="3"/>',
-        text(920, 349, "表现分数", 10, fill="#657078"),
-        '<line x1="1033" y1="345" x2="1051" y2="345" stroke="#168b94" stroke-width="3"/>',
-        text(1058, 349, "全球排名", 10, fill="#657078"),
-        text(PLOT_LEFT, 373, "PP", 10, fill="#758089"),
-        text(PLOT_RIGHT, 373, "全球排名", 10, fill="#758089", anchor="end"),
+        f"""<defs>
+<linearGradient id="history-pp-area" x1="0" y1="0" x2="0" y2="1">
+<stop stop-color="{PINK}" stop-opacity=".18"/><stop offset="1" stop-color="{PINK}" stop-opacity=".01"/>
+</linearGradient>
+<clipPath id="history-plot-clip">
+<rect x="{PLOT_LEFT}" y="{PLOT_TOP}" width="{PLOT_RIGHT - PLOT_LEFT}" height="{PLOT_BOTTOM - PLOT_TOP}"/>
+</clipPath></defs>""",
+        page.panel(page.MARGIN, CHART_TOP, page.CONTENT_WIDTH, HEIGHT - CHART_TOP - page.MARGIN),
+        headline(page.MARGIN + 32, title_y, "PP 与全球排名变化", 24, fill=page.INK),
+        f'<path d="M1390 {title_y - 7}h32" stroke="{PINK}" stroke-width="5" stroke-linecap="round"/>',
+        text(1435, title_y, "表现分数  PP", 18, fill=page.DIM),
+        f'<path d="M1578 {title_y - 7}h32" stroke="{TEAL}" stroke-width="5" stroke-linecap="round"/>',
+        text(1623, title_y, "全球排名", 18, fill=page.DIM),
         _axis_labels(pp_bounds, rank_bounds),
         _date_labels(dates),
         area,
         rank_marker,
-        f'<polyline data-role="pp-line" points="{pp_line}" fill="none" stroke="{PINK}" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" clip-path="url(#history-plot-clip)"/>',
-        f'<polyline data-role="rank-line" data-start-index="{rank_start_index}" points="{rank_line}" fill="none" stroke="{TEAL}" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" clip-path="url(#history-plot-clip)"/>',
+        f'<polyline data-role="pp-line" points="{pp_line}" fill="none" stroke="{PINK}" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" clip-path="url(#history-plot-clip)"/>',
+        f'<polyline data-role="rank-line" data-start-index="{rank_start_index}" points="{rank_line}" fill="none" stroke="{TEAL}" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" clip-path="url(#history-plot-clip)"/>',
     ]
     if pp_points:
         parts.append(
-            f'<circle cx="{pp_points[-1][0]:.2f}" cy="{pp_points[-1][1]:.2f}" r="5" fill="#fff" stroke="{PINK}" stroke-width="3"/>'
+            f'<circle cx="{pp_points[-1][0]:.2f}" cy="{pp_points[-1][1]:.2f}" r="8" fill="#fff" stroke="{PINK}" stroke-width="3"/>'
         )
     if rank_points:
         parts.append(
-            f'<circle cx="{rank_points[-1][0]:.2f}" cy="{rank_points[-1][1]:.2f}" r="4" fill="#fff" stroke="{TEAL}" stroke-width="2.5"/>'
+            f'<circle cx="{rank_points[-1][0]:.2f}" cy="{rank_points[-1][1]:.2f}" r="5" fill="#fff" stroke="{TEAL}" stroke-width="2.5"/>'
         )
     return "".join(parts)
 
 
 def build_history_svg(data: dict) -> str:
-    username = str(data.get("username") or "osu! 玩家")
-    user_id = str(data.get("user_id") or "")
+    uid = data.get("user_id")
+    detail = "   ·   ".join(filter(None, (f"UID {uid}" if uid else "", data.get("source_label"))))
     rank_gain = float(data.get("rank_gain") or 0)
     rank_label = "窗口排名提升" if data.get("rank_window_limited") else "排名提升"
-    parts = [
-        '<defs><linearGradient id="history-profile" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#e8ece9"/><stop offset="1" stop-color="#f5f1e9"/></linearGradient><linearGradient id="history-pp-area" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#e6377a" stop-opacity=".20"/><stop offset="1" stop-color="#e6377a" stop-opacity="0"/></linearGradient><clipPath id="history-avatar-clip"><rect x="42" y="55" width="88" height="88" rx="8"/></clipPath><clipPath id="history-plot-clip"><rect x="128" y="382" width="1030" height="260"/></clipPath></defs>',
-        f'<rect width="{WIDTH}" height="{HEIGHT}" fill="#f5f1e9"/>',
-        '<rect width="384" height="5" fill="#e6377a"/><rect x="384" width="896" height="5" fill="#168b94"/>',
-        '<rect y="5" width="390" height="195" fill="url(#history-profile)"/><line x1="390" y1="5" x2="390" y2="200" stroke="#cbd1d3"/><line x1="0" y1="200" x2="1280" y2="200" stroke="#cbd1d3"/>',
-        '<rect x="51" y="64" width="88" height="88" rx="8" fill="#e6377a"/>',
-        '<rect x="42" y="55" width="88" height="88" rx="8" fill="#ffffff"/>',
-        text(86, 109, data.get("initial") or username[:1].upper(), 28, fill=INK, anchor="middle", weight=700),
-        image(data.get("avatar_data"), 42, 55, 88, 88, clip="history-avatar-clip"),
-        fitted_text(152, 89, username, 27, 205, fill=INK, weight=700),
-        text(152, 111, f"UID {user_id}" if user_id else "osu! 玩家", 11, fill="#6f7b84"),
-        '<rect x="152" y="123" width="118" height="25" fill="#ffffff" stroke="#c9ced1"/><rect x="152" y="123" width="4" height="25" fill="#168b94"/>',
-        fitted_text(164, 140, data.get("mode") or "osu! 模式", 10, 96, fill="#26323c"),
-        text(434, 46, "玩家成长档案", 11, fill=PINK, weight=700),
-        fitted_text(434, 91, f"表现趋势 / 最近 {int(data.get('period_days') or 1)} 天", 38, 570, fill=INK, weight=700),
-        text(1236, 49, f"记录区间 {data.get('period', '')}", 11, fill=MUTED, anchor="end"),
-        text(434, 126, "起始 PP", 9, fill="#7d878e"),
-        text(434, 151, _number(data.get("start_pp")), 16, fill=INK, weight=700),
-        text(588, 126, "当前 PP", 9, fill="#7d878e"),
-        text(588, 151, _number(data.get("current_pp")), 16, fill=INK, weight=700),
-        text(742, 126, "最近 30 天", 9, fill="#7d878e"),
-        text(742, 151, _signed(data.get("recent_pp_gain"), " pp"), 16, fill=PINK, weight=700),
-        '<rect x="44" y="220" width="1192" height="82" fill="#ffffff" stroke="#d3d8da"/>',
+    facts = [
+        ("起始 PP", _number(data.get("start_pp"))),
+        ("当前 PP", _number(data.get("current_pp"))),
+        ("最近 30 天", _signed(data.get("recent_pp_gain"), " pp")),
     ]
-    kpis = (
+    metrics = [
         ("PP 净增长", _signed(data.get("pp_gain")), PINK),
-        ("当前全球排名", f"#{_number(data.get('current_rank'))}", INK),
-        (rank_label, f"{'↑' if rank_gain >= 0 else '↓'}{_number(abs(rank_gain))}", TEAL),
-        ("排名变化幅度", f"{_number(data.get('rank_gain_rate'), 1)}%", INK),
+        ("当前全球排名", f"#{_number(data.get('current_rank'))}", page.INK),
+        (rank_label, f"{'↑' if rank_gain >= 0 else '↓'} {_number(abs(rank_gain))}", TEAL),
+        ("排名变化幅度", f"{_number(data.get('rank_gain_rate'), 1)}%", page.INK),
+    ]
+    header = page.header(
+        data.get("username") or "osu! 玩家",
+        detail,
+        data.get("avatar_data"),
+        mode=data.get("mode") or "osu! 模式",
+        stamp="OSUBOT HISTORY   ·   /history",
     )
-    for index, (label, value, color) in enumerate(kpis):
-        x = 44 + index * 298
-        if index:
-            parts.append(f'<line x1="{x}" y1="220" x2="{x}" y2="302" stroke="#d3d8da"/>')
-        parts.extend(
-            [
-                text(x + 20, 247, label, 9, fill="#7c858b"),
-                fitted_text(x + 20, 280, value, 23, 255, fill=color, weight=700),
-            ]
-        )
-    parts.extend(
-        [
-            _chart(data),
-            text(
-                1236,
-                734,
-                f"nonebot_plugin_osubot · 历史趋势 · 数据来源：{data.get('source_label', '')}",
-                9,
-                fill="#929a9f",
-                anchor="end",
-            ),
-        ]
+    summary = page.summary(
+        f"表现趋势   ·   最近 {int(data.get('period_days') or 1)} 天", data.get("period") or "", facts
     )
-    return f'<svg xmlns="http://www.w3.org/2000/svg" width="{WIDTH}" height="{HEIGHT}" viewBox="0 0 {WIDTH} {HEIGHT}">{"".join(parts)}</svg>'
+    return page.compose(HEIGHT, header + summary + page.metrics(metrics) + _chart(data))
 
 
 async def render_history_svg(data: dict) -> BytesIO:

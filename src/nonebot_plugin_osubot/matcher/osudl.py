@@ -1,29 +1,20 @@
-from nonebot import on_command
-from nonebot.params import CommandArg
-from nonebot.internal.adapter import Event, Message
+from nonebot.internal.adapter import Event
 from nonebot_plugin_alconna import UniMessage
 
-from .map_context import get_last_set_id, remember_set
-from ..api import osu_api
-from ..utils import extract_beatmap_id, extract_beatmapset_id
+from .registration import CommandArgs, osu_command
+from .map_context import set_selection
 from ..file import download_map
 
-osudl = on_command("osudl", aliases={"dl"}, priority=11, block=True)
+osudl = osu_command("osudl", aliases={"dl"})
 
 
 @osudl.handle()
-async def _osudl(event: Event, setid: Message = CommandArg()):
+async def _osudl(event: Event, setid: CommandArgs):
     raw_set_id = setid.extract_plain_text().strip()
-    explicit_set_id = extract_beatmapset_id(raw_set_id)
-    if not explicit_set_id and (linked_map_id := extract_beatmap_id(raw_set_id)):
-        map_data = await osu_api("map", map_id=int(linked_map_id))
-        explicit_set_id = str(map_data["beatmapset_id"])
-    explicit_set_id = explicit_set_id or raw_set_id
-    setid = explicit_set_id or await get_last_set_id(event)
-    if not setid or not setid.isdigit():
-        await UniMessage.text("请输入正确的setID，或先查询一张谱面").finish(reply_to=True)
-    osz_path = await download_map(int(setid))
-    remember_set(event, setid)
+    async with set_selection(event, raw_set_id) as set_id:
+        if not set_id or not set_id.isdigit():
+            await UniMessage.text("请输入正确的setID，或先查询一张谱面").finish(reply_to=True)
+        osz_path = await download_map(int(set_id))
     try:
         await UniMessage.file(path=osz_path.absolute(), name=osz_path.name).send()
     except Exception:

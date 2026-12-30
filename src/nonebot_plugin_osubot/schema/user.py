@@ -93,7 +93,13 @@ class Team(Base):
     short_name: str
 
 
+class UserCover(Base):
+    url: Optional[str] = None
+
+
 class UnifiedUser(Base):
+    cover: Optional[UserCover] = None
+    cover_url: Optional[str] = None
     avatar_url: str
     country_code: str
     id: int

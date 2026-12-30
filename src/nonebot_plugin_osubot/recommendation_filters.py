@@ -57,7 +57,7 @@ class RecommendationFilters(BaseModel):
     max_bpm: float | None = Field(default=None, ge=0, le=1000, description="应用 Mods 后的最高 BPM")
     min_length: float | None = Field(default=None, ge=0, le=3600, description="最短时长，秒，应用 Mods 后")
     max_length: float | None = Field(default=None, ge=1, le=3600, description="最长时长，秒，应用 Mods 后")
-    mods: list[Literal["NM", "HD", "HR", "DT", "HT", "HDDT", "HDHR", "DTHR", "HDHRDT"]] | None = Field(
+    mods: list[Literal["NM", "HD", "HR", "DT", "HT", "HDDT", "HDHR", "DTHR", "HDHRDT", "EZ", "EZDT"]] | None = Field(
         default=None, min_length=1, max_length=9, description="允许的完整 Mod 组合；只要无 Mod 填 NM"
     )
     key_counts: list[Annotated[int, Field(strict=True, ge=4, le=10)]] | None = Field(
@@ -91,6 +91,8 @@ class RecommendationFilters(BaseModel):
                 raise ValueError(f"{name} 不允许重复")
         if mode != "taiko" and any(mod in {"DTHR", "HDHRDT"} for mod in (self.mods or [])):
             raise ValueError("DTHR 和 HDHRDT 仅支持太鼓")
+        if mode != "fruits" and any(mod in {"EZ", "EZDT"} for mod in (self.mods or [])):
+            raise ValueError("EZ 和 EZDT 仅支持接水果")
         for name, bounds in (self.feature_ranges or {}).items():
             maximum = FEATURE_LIMITS[mode].get(name)
             if maximum is None:

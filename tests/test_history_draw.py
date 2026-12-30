@@ -28,6 +28,7 @@ def test_build_history_data_calculates_summary():
 
 def test_build_history_data_supports_one_point():
     from nonebot_plugin_osubot.draw.echarts import build_history_data
+    from nonebot_plugin_osubot.draw.history_svg import build_history_svg
 
     result = build_history_data([1000], ["2026-01-01"], [10000], "player osu history")
 
@@ -36,9 +37,17 @@ def test_build_history_data_supports_one_point():
     assert result["recent_pp_gain"] == 0
     assert result["rank_gain"] == 0
 
+    svg = build_history_svg(result)
+    assert 'data-role="pp-line"' in svg
+    assert 'data-role="rank-line"' in svg
+    assert svg.count('data-role="avatar-initial"') == 1
+
 
 def test_build_history_data_limits_registration_rank_surge():
+    from xml.etree import ElementTree
+
     from nonebot_plugin_osubot.draw.echarts import build_history_data
+    from nonebot_plugin_osubot.draw.history_svg import build_history_svg
 
     dates = [f"2026-{month:02d}-01" for month in range(1, 13)]
     ranks = [
@@ -69,6 +78,14 @@ def test_build_history_data_limits_registration_rank_surge():
     assert max(visible_ranks) - min(visible_ranks) < max(ranks) - min(ranks)
     assert result["pp_values"] == [1000 + index * 100 for index in range(len(dates))]
     assert result["rank_gain"] == visible_ranks[0] - visible_ranks[-1]
+
+    root = ElementTree.fromstring(build_history_svg(result))
+    pp = root.find('.//*[@data-role="pp-line"]')
+    rank = root.find('.//*[@data-role="rank-line"]')
+    marker = root.find('.//*[@data-role="rank-window-start"]')
+    assert len(pp.get("points").split()) == len(dates)
+    assert len(rank.get("points").split()) == len(visible_ranks)
+    assert marker.get("x1") == rank.get("points").split(",")[0]
 
 
 def test_build_history_data_keeps_normal_rank_history():
@@ -104,4 +121,4 @@ async def test_draw_history_plot_uses_native_renderer():
     assert isinstance(result, BytesIO)
     with Image.open(result) as image:
         assert image.format == "JPEG"
-        assert image.size == (1280, 760)
+        assert image.size == (1800, 1125)

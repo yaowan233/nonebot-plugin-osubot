@@ -13,6 +13,17 @@ def test_personal_contract(mode):
     assert body["exclude_recorded_plays"]
     assert "key_counts" not in body
     assert personal_request(42, mode, "peak", 500, 24)["target"] == "peak"
+    assert personal_request(42, mode, "style", 500, 24)["target"] == "style"
+    assert personal_request(42, mode, "farm", 500, 24)["target"] == "balanced"
+
+
+def test_ctb_easy_mods_only_added_to_balanced_defaults():
+    from nonebot_plugin_osubot.recommendation import personal_request
+
+    assert personal_request(42, "fruits", "balanced", 500, 20, {"mods": ["EZDT"]})["mods"] == ["EZDT"]
+    assert "EZ" not in personal_request(42, "fruits", "peak", 500, 20)["mods"]
+    with pytest.raises(ValueError, match="仅支持接水果"):
+        personal_request(42, "mania", "mixed", 500, 20, {"mods": ["EZ"]})
 
 
 @pytest.mark.parametrize("mode", ["fruits", "mania", "taiko"])

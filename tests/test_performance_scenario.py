@@ -40,7 +40,7 @@ def test_calculate_performance_scenarios_uses_osu_tools_batch():
 
     requests = []
 
-    def calculate_many(batch):
+    def calculate_many(batch, *, reading_at=None):
         requests.extend(batch)
         return [SimpleNamespace(pp=r["acc"] * 2, stars=5.5, max_combo=1200) for r in batch]
 

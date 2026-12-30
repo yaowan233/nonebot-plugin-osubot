@@ -1,6 +1,5 @@
 import datetime
 
-from nonebot import on_command
 from nonebot.log import logger
 from nonebot.params import T_State
 from nonebot_plugin_alconna import UniMessage
@@ -8,6 +7,7 @@ from nonebot_plugin_orm import get_session
 from nonebot_plugin_uninfo import QryItrface, Uninfo
 from sqlalchemy import and_, func, select
 
+from .registration import osu_command
 from ..api import get_user_info_data, save_user_info_snapshot
 from ..database.models import InfoData, UserData
 from ..draw.rank import draw_group_rank
@@ -15,7 +15,7 @@ from ..utils import NGM
 from .utils import split_msg
 
 
-group_pp_rank = on_command("群内排名", aliases={"rank"}, priority=11, block=True)
+group_pp_rank = osu_command("群内排名", aliases={"rank"})
 
 
 @group_pp_rank.handle(parameterless=[split_msg()])

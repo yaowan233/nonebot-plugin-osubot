@@ -1,28 +1,27 @@
 import asyncio
 
-from nonebot import on_command
-from nonebot.params import CommandArg
 from nonebot_plugin_alconna import UniMessage
-from nonebot.internal.adapter import Event, Message
+from nonebot.internal.adapter import Event
 from nonebot_plugin_orm import get_session
 from sqlalchemy import select, delete
 
+from .registration import CommandArgs, osu_command
 from ..api import get_uid_by_name
 from ..info import bind_user_info
 from ..exceptions import NetworkError
 from ..database import UserData, UserOAuthData, SbUserData, G0v0UserData
 
-bind = on_command("bind", priority=11, block=True)
-unbind = on_command("unbind", priority=11, block=True)
-sbbind = on_command("sbbind", priority=11, block=True)
-sbunbind = on_command("sbunbind", priority=11, block=True)
-gubind = on_command("gubind", priority=11, block=True)
-guunbind = on_command("guunbind", priority=11, block=True)
+bind = osu_command("bind", aliases={"bi"})
+unbind = osu_command("unbind", aliases={"ub"}, takes_args=False)
+sbbind = osu_command("sbbind")
+sbunbind = osu_command("sbunbind", takes_args=False)
+gubind = osu_command("gubind")
+guunbind = osu_command("guunbind", takes_args=False)
 lock = asyncio.Lock()
 
 
 @bind.handle()
-async def _bind(event: Event, name: Message = CommandArg()):
+async def _bind(event: Event, name: CommandArgs):
     name = name.extract_plain_text().strip()
     if not name:
         await UniMessage.text("请在指令后输入 osu! 用户名、UID 或个人主页链接").finish(reply_to=True)
@@ -39,7 +38,7 @@ async def _bind(event: Event, name: Message = CommandArg()):
 
 
 @sbbind.handle()
-async def _(event: Event, name: Message = CommandArg()):
+async def _(event: Event, name: CommandArgs):
     name = name.extract_plain_text().strip()
     if not name:
         await UniMessage.text("请在指令后输入 ppysb 用户名").finish(reply_to=True)
@@ -84,7 +83,7 @@ async def _(event: Event):
 
 
 @gubind.handle()
-async def _(event: Event, name: Message = CommandArg()):
+async def _(event: Event, name: CommandArgs):
     name = name.extract_plain_text().strip()
     if not name:
         await UniMessage.text("请在指令后输入 g0v0 用户名或 UID").finish(reply_to=True)

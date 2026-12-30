@@ -277,7 +277,7 @@ async def _legacy_draw_full_osu_preview(
 ) -> Path:
     cache_enabled = await preview_cache_enabled(beatmap_id)
     if not cache_enabled:
-        await download_osu(beatmapset_id, beatmap_id)
+        await download_osu(beatmapset_id, beatmap_id, official_only=True)
     osu_file, template = await load_osu_file_and_setup_template(template_path, beatmap_id, beatmapset_id)
     osu_file = _convert_preview_mode(osu_file, target_mode)
     taiko_skin_assets = {}
@@ -402,7 +402,7 @@ async def _legacy_draw_osu_preview(
 
     cache_enabled = await preview_cache_enabled(beatmap_id)
     if not cache_enabled:
-        await download_osu(beatmapset_id, beatmap_id)
+        await download_osu(beatmapset_id, beatmap_id, official_only=True)
     osu_file, template = await load_osu_file_and_setup_template(template_path, beatmap_id, beatmapset_id)
     osu_file = _convert_preview_mode(osu_file, target_mode)
     taiko_skin_assets = {}

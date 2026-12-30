@@ -1,117 +1,179 @@
-"""Native SVG renderer for one beatmap's retained score list."""
-
-# SVG geometry is materially clearer when markup remains on one line.
-# ruff: noqa: E501
+"""Two-column score cards for a single beatmap, with its artwork shared across the page."""
 
 from __future__ import annotations
 
-from .svg_components import fitted_text, image, mod_strip, number, text
+from io import BytesIO
+
+from ..server import PlayMode
+from . import card_page as page
+from .card_theme import mode_code
+from .player_card import fit_text, grade, headline, mods_row, star, text_width
+from .score_svg import JUDGEMENT_COLOURS
+from .svg_components import number, text
 from .svg_render import render_svg_jpeg_async
 
-
-WIDTH = 1400
-PINK = "#ff3f8e"
-CYAN = "#20a9b8"
-
-
-def _header(data: dict) -> str:
-    user = data["user"]
-    beatmap = data["map"]
-    return f"""
-<defs><clipPath id="history-avatar"><rect x="45" y="71" width="110" height="110" rx="8"/></clipPath><clipPath id="history-map"><rect x="420" y="0" width="980" height="250"/></clipPath><linearGradient id="history-cover-shade" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#0c1724" stop-opacity=".93"/><stop offset=".65" stop-color="#0c1724" stop-opacity=".63"/><stop offset="1" stop-color="#0c1724" stop-opacity=".78"/></linearGradient></defs>
-<rect width="420" height="250" fill="#f0f1ed"/>
-<rect width="420" height="4" fill="{PINK}"/><rect x="420" width="980" height="4" fill="{CYAN}"/>
-<rect x="55" y="81" width="110" height="110" rx="8" fill="{PINK}"/>
-{image(user.get("avatar_data"), 45, 71, 110, 110, clip="history-avatar")}
-{text(180, 85, "OSU! 谱面成绩档案", 11, fill="#df347c", weight=700)}
-{fitted_text(180, 130, user["name"], 32, 205, fill="#101824", weight=700)}
-{text(180, 157, f"{user['country']} · 全球 #{number(user.get('global_rank'))}", 12, fill="#101824", weight=700)}
-{text(180, 180, f"{number(user.get('pp'), 1)} pp · UID {user['id']}", 12, fill="#101824", weight=700)}
-{image(beatmap.get("cover_data"), 420, 0, 980, 250, clip="history-map")}
-<rect x="420" width="980" height="250" fill="url(#history-cover-shade)"/>
-{text(468, 52, "BEATMAP MOD SCORES", 11, fill="#54d7df", weight=700)}
-{fitted_text(468, 108, beatmap["title"], 40, 820, weight=700)}
-{fitted_text(468, 151, beatmap["artist"], 18, 330, weight=700)}
-<rect x="561" y="128" width="4" height="33" fill="{PINK}"/>
-{fitted_text(576, 151, beatmap["version"], 15, 360, weight=700)}
-<rect x="468" y="177" width="88" height="32" rx="17" fill="{beatmap["star_color"]}" stroke="#ffffff66"/>
-{text(512, 199, "★ " + number(beatmap["stars"], 2), 14, fill=beatmap["star_text"], anchor="middle", weight=700)}
-{_header_fact(568, f"{number(beatmap.get('bpm'))} BPM")}
-{_header_fact(650, f"谱师 {beatmap['creator']}", 104)}
-{_header_fact(766, f"BID {beatmap['id']}", 96)}
-"""
+CARD_WIDTH = (page.CONTENT_WIDTH - page.GAP) / 2
+PAD = 28
+INNER = CARD_WIDTH - 2 * PAD
+MISS = "#bf405b"
 
 
-def _header_fact(x: float, value: str, width: float = 70) -> str:
-    return f'<rect x="{x}" y="177" width="{width}" height="32" fill="#07111da3" stroke="#ffffff25"/>{fitted_text(x + width / 2, 198, value, 11, width - 10, anchor="middle", weight=700)}'
-
-
-def _columns() -> str:
-    columns = (
-        (50, "#"),
-        (96, "评级"),
-        (158, "分数"),
-        (305, "PP"),
-        (421, "准确率"),
-        (525, "连击"),
-        (630, "判定"),
-        (943, "MODS"),
-        (1135, "星数"),
-        (1327, "游玩时间"),
+def _beatmap(beatmap: dict, count: int) -> tuple[str, int]:
+    start, facts = page.summary_facts(
+        (("BPM", number(beatmap.get("bpm"))), ("BID", str(beatmap["id"])), ("谱面成绩", str(count)))
     )
-    return "".join(text(x, 294, label, 9, fill="#101824", anchor="middle", weight=700) for x, label in columns)
+    x = page.MARGIN
+    width = start - x - 20
+    size, titles = page.wrap(beatmap["title"] or "—", width, 38, 28)
+    y = page.BANNER + 60
+    parts = [facts]
+    for i, title in enumerate(titles):
+        if i:
+            y += size + 8
+        parts.append(headline(x, y, title, size, fill=page.INK, role="map-title"))
+    y += 44
+    parts.append(star(beatmap["stars"], x, y - 23, 88, 30))
+    credits = "   ·   ".join(filter(None, (beatmap["artist"], beatmap["version"], f"谱师 {beatmap['creator']}")))
+    size, lines = page.wrap(credits, width - 102, 21, 18, "torus")
+    for line in lines:
+        parts.append(text(x + 102, y, line, size, fill=page.DIM, role="map-credits"))
+        y += size + 8
+    return "".join(parts), max(page.CONTENT_TOP, y + 10)
 
 
-def _row(play: dict, index: int) -> str:
-    y = 315 + index * 102
-    best = bool(play.get("best"))
-    failed = not bool(play.get("passed", True))
-    fill = "#fff2f7" if best else "#fcfaf4"
-    opacity = 0.62 if failed else 1
-    grade = str(play.get("rank") or "F")
-    grade_color = (
-        "#dd506b" if grade == "F" else "#72c904" if grade == "A" else "#b8b8b8" if grade in {"S", "SH"} else "#dc9d24"
+def _metadata(play: dict, x: float, top: int) -> tuple[str, int]:
+    y = top + 43
+    end = x + INNER
+    index = f"#{play['index']}"
+    best = play.get("best")
+    failed = not play.get("passed", True)
+    color = MISS if failed else page.ACCENT if best else page.DIM
+    label = "   ".join(filter(None, (index, "最高分" if best else "", "未通过" if failed else "")))
+    w = text_width(label, 18, font_kind=page.SEMIBOLD) + 24
+    bg = "#ffedf0" if failed else "#fce7f1" if best else page.SURFACE
+    parts = [
+        f'<rect x="{x}" y="{y - 23}" width="{w}" height="31" rx="15.5" fill="{bg}"/>',
+        headline(x + 12, y, label, 18, fill=color),
+        star(play["stars"], x + w + 12, y - 23, 90, 31),
+        text(end, y, play["date"], 18, fill=page.DIM, anchor="end"),
+    ]
+    right = end - text_width(play["date"], 18) - 16
+    client = {"stable": "Stable", "lazer": "Lazer"}.get(play.get("score_version"))
+    if client:
+        ink = page.TEAL if client == "Lazer" else page.SUBTLE
+        parts.append(headline(right, y, client, 18, fill=ink, anchor="end"))
+        right -= text_width(client, 18, font_kind=page.SEMIBOLD) + 16
+    left = x + w + 121
+    mods, extra, _ = mods_row(play["mods"], play.get("speed_changes") or {}, left, y, right - left, 20, ink="#51475b")
+    parts.append(mods or text(left, y, "NM", 20, fill=page.DIM))
+    return "".join(parts), extra
+
+
+def _result(play: dict, x: float, y: int) -> str:
+    acc_end, combo_end = x + 425, x + 555
+    acc = number(play["accuracy"], 2) + "%"
+    acc_left = acc_end - text_width(acc, 32, font_kind=page.SEMIBOLD)
+    pp = number(play["pp"], 2)
+    pp_x = x + 94
+    size = fit_text(pp, acc_left - pp_x - text_width("pp", 22) - 28, 41, 20, font_kind=page.BOLD)
+    pp_end = pp_x + text_width(pp, size, font_kind=page.BOLD)
+    combo = number(play["combo"]) + "x"
+    combo_size = fit_text(combo, combo_end - acc_end - 24, 29, 17, font_kind=page.SEMIBOLD)
+    score = number(play["score"])
+    score_size = fit_text(score, x + INNER - combo_end - 24, 30, 18, font_kind=page.SEMIBOLD)
+    return "".join(
+        (
+            grade(play.get("rank") or "F", x, y - 33, 76),
+            text(pp_x, y, pp, size, fill=page.ACCENT, font_kind=page.BOLD, role="pp"),
+            text(pp_end + 4, y, "pp", 22, fill=page.ACCENT),
+            headline(acc_end, y, acc, 32, fill=page.INK, anchor="end"),
+            headline(combo_end, y, combo, combo_size, fill=page.INK, anchor="end"),
+            headline(x + INNER, y, score, score_size, fill=page.INK, anchor="end", role="score"),
+        )
     )
-    judgements = play.get("judgements") or []
-    judge_parts: list[str] = []
-    judge_width = 270 / max(1, min(4, len(judgements)))
-    for judge_index, (label, value) in enumerate(judgements[:4]):
-        x = 630 + judge_index * judge_width
-        judge_parts.append(text(x, y + 36, label, 8, fill="#697681"))
-        judge_parts.append(text(x, y + 57, number(value), 12, fill="#101824", weight=700))
-    client = str(play.get("score_version") or "")
-    client_label = "Lazer" if client == "lazer" else "Stable"
-    return f"""
-<g opacity="{opacity}"><rect x="30" y="{y}" width="1340" height="92" fill="{fill}" stroke="{"#f1a7c8" if best else "#d4d5d2"}"/><rect x="30" y="{y}" width="4" height="92" fill="{PINK if best else CYAN if index % 3 == 0 else "#bec6c9"}"/>
-{text(57, y + 55, str(play["index"]).zfill(2), 13, fill="#66717a", anchor="middle", weight=700)}
-{text(112, y + 63, grade, 49, fill=grade_color, anchor="middle", weight=700)}
-{text(158, y + 55, number(play["score"]), 16, fill="#101824", weight=700)}
-{text(305, y + 55, number(play["pp"], 2), 17, fill="#e63d83", weight=700)}
-{text(421, y + 55, number(play["accuracy"], 2) + "%", 17, fill="#168f9b", weight=700)}
-{text(525, y + 55, number(play["combo"]) + "x", 17, fill="#101824", weight=700)}
-{"".join(judge_parts)}
-{mod_strip(play["mods"], play.get("speed_changes") or {}, x=942, y=y + 27, icon_size=38, max_width=174, preserve_artwork_ratio=True)}
-<rect x="1135" y="{y + 30}" width="84" height="31" rx="16" fill="#060a0d"/>
-{text(1177, y + 51, "★ " + number(play["stars"], 2), 13, fill="#ffd966", anchor="middle", weight=700)}
-{text(1350, y + 38, play["date"], 12, fill="#101824", anchor="end", weight=700)}
-{text(1350, y + 63, client_label if client else "", 9, fill="#168f9b" if client == "lazer" else "#101824", anchor="end", weight=700)}</g>
-{f'<rect x="1285" y="{y - 8}" width="70" height="16" rx="8" fill="{PINK}"/>{text(1320, y + 3, "BEST SCORE", 8, anchor="middle", weight=700)}' if best else ""}
-"""
 
 
-def build_score_history_svg(data: dict) -> tuple[str, int]:
+def _judgements(play: dict, x: float, y: int, mode: str) -> str:
+    items = play.get("judgements") or []
+    colors = JUDGEMENT_COLOURS.get(mode, JUDGEMENT_COLOURS["STD"])
+    parts = [f'<path d="M{x} {y - 37}h{INNER}" stroke="#e8e4eb"/>']
+    # Keep each label and count together, even with only three Taiko judgements.
+    slot = INNER / max(1, len(items))
+    for i, (label, value) in enumerate(items):
+        is_miss = label == "MISS"
+        ink = MISS if is_miss and value else page.INK
+        stripe = colors[-1] if is_miss else colors[i % len(colors)]
+        count = number(value)
+        offset = 13 + text_width(label, 18) + 14
+        size = fit_text(count, slot - offset - 14, 24, 14, font_kind=page.SEMIBOLD)
+        width = offset + text_width(count, size, font_kind=page.SEMIBOLD)
+        left = x + (INNER - width) * i / max(1, len(items) - 1)
+        parts.extend(
+            (
+                f'<rect x="{left}" y="{y - 15}" width="5" height="17" rx="2.5" fill="{stripe}"/>',
+                text(left + 13, y, label, 18, fill=page.DIM, role="judgement"),
+                headline(left + offset, y, count, size, fill=ink, role="judgement-count"),
+            )
+        )
+    return "".join(parts)
+
+
+def _row(plays: list[dict], top: int, mode: str) -> tuple[str, int]:
+    # Share the result baseline even if custom Mod settings need a second line.
+    start = page.MARGIN if len(plays) == 2 else (page.WIDTH - CARD_WIDTH) / 2
+    columns = [start + i * (CARD_WIDTH + page.GAP) for i in range(len(plays))]
+    headers = [_metadata(play, x + PAD, top) for play, x in zip(plays, columns)]
+    baseline = top + 113 + max(extra for _, extra in headers)
+    bottom = baseline + 91
+    parts = []
+    for play, x, (header, _) in zip(plays, columns, headers):
+        parts.append(f'<g data-role="score-card" data-index="{int(play["index"])}">')
+        parts.append(page.panel(x, top, CARD_WIDTH, bottom - top))
+        if play.get("best"):
+            parts.append(
+                f'<rect data-role="best-score" x="{x}" y="{top}" width="{CARD_WIDTH}" height="{bottom - top}" '
+                'rx="15" fill="none" stroke="#ef9fc3" stroke-width="2"/>'
+            )
+        parts.extend(
+            (header, _result(play, x + PAD, baseline), _judgements(play, x + PAD, baseline + 63, mode), "</g>")
+        )
+    return "".join(parts), bottom
+
+
+def build_score_history_svg(data: dict, *, external_banner: bool = False) -> tuple[str, int]:
     plays = data["plays"]
-    footer_y = 315 + len(plays) * 102
-    height = footer_y + 58
-    rows = "".join(_row(play, index) for index, play in enumerate(plays))
-    svg = f"""<svg xmlns="http://www.w3.org/2000/svg" width="{WIDTH}" height="{height}" viewBox="0 0 {WIDTH} {height}">
-<defs><pattern id="history-dots" width="17" height="17" patternUnits="userSpaceOnUse"><circle cx="1" cy="1" r="1" fill="#26303a" opacity=".06"/></pattern></defs><rect width="{WIDTH}" height="{height}" fill="#f5f1e9"/><rect y="250" width="{WIDTH}" height="{height - 250}" fill="url(#history-dots)"/>
-{_header(data)}{_columns()}{rows}
-{fitted_text(33, footer_y + 31, "说明：" + data["disclaimer"], 9, 860, fill="#101824")}
-{text(1367, footer_y + 31, "生成于 " + data["generated_at"], 9, fill="#101824", anchor="end")}</svg>"""
-    return svg, height
+    mode = data.get("mode", "osu")
+    header = page.player_header(
+        data["user"],
+        mode,
+        data["generated_at"],
+        data["map"].get("cover_data"),
+        external_banner=external_banner,
+        show_uid=True,
+    )
+    summary, y = _beatmap(data["map"], len(plays))
+    body = [header, summary]
+    ruleset = PlayMode.parse(mode)
+    code = mode_code(ruleset.ruleset.name if ruleset else mode)
+    for i in range(0, len(plays), 2):
+        row, bottom = _row(plays[i : i + 2], y, code)
+        body.append(row)
+        y = bottom + page.GAP
+    body.append(text(page.MARGIN, y + 20, data["disclaimer"], 18, fill=page.DIM))
+    origin = "   ·   ".join(filter(None, (data.get("source"), data.get("score_version"))))
+    body.append(text(page.WIDTH - page.MARGIN, y + 20, origin, 18, anchor="end", fill=page.DIM))
+    height = y + 50
+    return page.compose(height, "".join(body), external_banner=external_banner), height
 
 
-async def render_score_history_svg(data: dict):
-    svg, height = build_score_history_svg(data)
-    return await render_svg_jpeg_async(svg, width=WIDTH, height=height, quality=92)
+async def render_score_history_svg(data: dict) -> BytesIO:
+    banner = data["map"].get("cover_data")
+    svg, height = build_score_history_svg(data, external_banner=bool(banner))
+    return await render_svg_jpeg_async(
+        svg,
+        width=page.WIDTH,
+        height=height,
+        quality=90,
+        background_data_uri=banner,
+        background_size=(page.WIDTH, page.BANNER),
+    )

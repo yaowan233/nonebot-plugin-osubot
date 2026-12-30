@@ -3,7 +3,7 @@
 import base64
 import pytest
 import importlib
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from io import BytesIO
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -249,8 +249,8 @@ async def test_bp_network_error(app: App):
 
 
 @pytest.mark.asyncio
-async def test_pfm_success(app: App):
-    """/pfm：无范围参数时默认查询 BP 1-30。"""
+@pytest.mark.parametrize(("command", "limit"), [("/pfm", 30), ("/bs", 20), ("/bs 5", 5), ("/bs #1", 1)])
+async def test_pfm_success(app: App, command, limit):
     try:
         from nonebot_plugin_osubot.matcher.bp import pfm
     except ImportError:
@@ -261,7 +261,7 @@ async def test_pfm_success(app: App):
     session = make_mock_session()
     session.scalar.return_value = make_mock_user()
 
-    event = fake_group_message_event_v11(message=Message("/pfm"))
+    event = fake_group_message_event_v11(message=Message(command))
 
     with patch_session(UTILS_MODULE, session):
         with patch(f"{BP_MODULE}.draw_bp", new=AsyncMock(return_value=BytesIO(FAKE_IMG))) as mock_draw:
@@ -272,7 +272,7 @@ async def test_pfm_success(app: App):
                 ctx.should_call_send(event, _img_msg(event), result={"message_id": 1})
                 ctx.should_finished()
 
-    assert mock_draw.call_args.args[5:7] == (1, 30)
+    assert mock_draw.call_args.args[5:7] == (1, limit)
 
 
 @pytest.mark.asyncio
@@ -397,7 +397,8 @@ async def test_pfm_network_error(app: App):
 
 
 @pytest.mark.asyncio
-async def test_tbp_success(app: App):
+@pytest.mark.parametrize(("command", "days"), [("/tbp", 1), ("/t 7", 7), ("/t ＃7", 7)])
+async def test_tbp_success(app: App, command, days):
     """/tbp ：调用 draw_bp project=tbp，回复图片。"""
     try:
         from nonebot_plugin_osubot.matcher.bp import tbp
@@ -409,7 +410,7 @@ async def test_tbp_success(app: App):
     session = make_mock_session()
     session.scalar.return_value = make_mock_user()
 
-    event = fake_group_message_event_v11(message=Message("/tbp"))
+    event = fake_group_message_event_v11(message=Message(command))
 
     with patch_session(UTILS_MODULE, session):
         with patch(f"{BP_MODULE}.draw_bp", new=AsyncMock(return_value=BytesIO(FAKE_IMG))) as mock_draw:
@@ -423,21 +424,31 @@ async def test_tbp_success(app: App):
     # 验证 project 参数是 "tbp"
     mock_draw.assert_awaited_once()
     assert mock_draw.call_args[0][0] == "tbp"
-    assert mock_draw.call_args[0][7] == 1
+    assert mock_draw.call_args[0][7] == days
+
+
+@pytest.fixture
+def tbp_now():
+    """固定 UTC 主机时间，成绩则和 UnifiedScore 一样使用无时区的 UTC+8 时间。"""
+    utc_now = datetime(2026, 1, 1, 16, 30, tzinfo=timezone.utc)
+    with patch("nonebot_plugin_osubot.draw.bp.datetime") as clock:
+        clock.now.side_effect = lambda tz=None: utc_now.astimezone(tz) if tz else utc_now.replace(tzinfo=None)
+        yield datetime(2026, 1, 2, 0, 30)
 
 
 @pytest.mark.asyncio
-async def test_tbp_one_day_filter_uses_exact_24_hours(app: App):
+async def test_tbp_one_day_filter_uses_exact_24_hours(app: App, tbp_now):
     """day=1 只保留最近 24 小时内的最佳成绩。"""
     draw_bp_module = importlib.import_module("nonebot_plugin_osubot.draw.bp")
-    recent = SimpleNamespace(ended_at=datetime.now() - timedelta(hours=23), mods=[])
-    expired = SimpleNamespace(ended_at=datetime.now() - timedelta(hours=25), mods=[])
+    recent = SimpleNamespace(ended_at=tbp_now - timedelta(hours=23), mods=[])
+    cutoff = SimpleNamespace(ended_at=tbp_now - timedelta(hours=24), mods=[])
+    expired = SimpleNamespace(ended_at=tbp_now - timedelta(hours=25), mods=[])
 
     with (
         patch.object(
             draw_bp_module,
             "get_user_scores",
-            new=AsyncMock(return_value=[recent, expired]),
+            new=AsyncMock(return_value=[recent, cutoff, expired]),
         ),
         patch.object(draw_bp_module, "cal_score_info", side_effect=lambda _, score, __: score),
         patch.object(draw_bp_module, "get_user_info_data", new=AsyncMock(return_value=SimpleNamespace())),
@@ -453,16 +464,16 @@ async def test_tbp_one_day_filter_uses_exact_24_hours(app: App):
 
 
 @pytest.mark.asyncio
-async def test_tbp_applies_date_mods_and_range_in_order(app: App):
+async def test_tbp_applies_date_mods_and_range_in_order(app: App, tbp_now):
     """Recent BP queries keep their Mods and BP range filters."""
     draw_bp_module = importlib.import_module("nonebot_plugin_osubot.draw.bp")
     recent_hd = SimpleNamespace(
-        ended_at=datetime.now() - timedelta(hours=1),
+        ended_at=tbp_now - timedelta(hours=1),
         mods=[SimpleNamespace(acronym="HD")],
     )
-    recent_nm = SimpleNamespace(ended_at=datetime.now() - timedelta(hours=2), mods=[])
+    recent_nm = SimpleNamespace(ended_at=tbp_now - timedelta(hours=2), mods=[])
     expired_hd = SimpleNamespace(
-        ended_at=datetime.now() - timedelta(days=2),
+        ended_at=tbp_now - timedelta(days=2),
         mods=[SimpleNamespace(acronym="HD")],
     )
 
@@ -556,3 +567,32 @@ async def test_first_rejects_ppysb_source(app: App):
                 result={"message_id": 1},
             )
             ctx.should_finished()
+
+
+@pytest.mark.asyncio
+async def test_single_filtered_bp_keeps_group_map_context(app: App):
+    import nonebot
+    from nonebot_plugin_osubot.matcher.bp import bp
+    from nonebot_plugin_osubot.matcher.map_context import get_last_map_id
+    from test_bp_filters import make_score
+
+    event = fake_group_message_event_v11(message=Message("/b +HDHR rank>=A"))
+    session = make_mock_session()
+    session.scalar.return_value = make_mock_user()
+    selected = make_score(ruleset_id=0)
+    scores = [make_score(ruleset_id=0, rank="B"), selected]
+    module = "nonebot_plugin_osubot.draw.bp"
+    with (
+        patch_session(UTILS_MODULE, session),
+        patch(f"{module}.get_user_info_data", new=AsyncMock()),
+        patch(f"{module}.get_user_scores", new=AsyncMock(return_value=scores)),
+        patch(f"{module}.draw_pfm", new=AsyncMock(return_value=BytesIO(FAKE_IMG))),
+        patch(f"{module}.draw_selected_score", new=AsyncMock(return_value=(BytesIO(FAKE_IMG), selected))),
+    ):
+        async with app.test_matcher(bp) as ctx:
+            bot = ctx.create_bot(base=Bot, adapter=nonebot.get_adapter(OnebotV11Adapter))
+            ctx.receive_event(bot, event)
+            ctx.should_call_send(event, _img_msg(event), result={"message_id": 1})
+            ctx.should_finished()
+
+    assert get_last_map_id(event) == "123"

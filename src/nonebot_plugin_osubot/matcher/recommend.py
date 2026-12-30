@@ -1,9 +1,9 @@
 import asyncio
 
-from nonebot import on_command
 from nonebot.typing import T_State
 from nonebot_plugin_alconna import UniMessage
 
+from .registration import osu_command
 from .utils import split_msg
 from ..api import get_recommend
 from ..draw.recommend import draw_recommend
@@ -11,9 +11,6 @@ from ..exceptions import NetworkError
 from ..utils import NGM
 
 RECOMMEND_TARGET_ALIASES = {
-    "farm": "farm",
-    "pp": "farm",
-    "吃分": "farm",
     "mixed": "mixed",
     "mix": "mixed",
     "all": "mixed",
@@ -57,7 +54,7 @@ def _recommend_target_from_state(state: T_State) -> str:
     return "mixed"
 
 
-recommend = on_command("推荐", priority=11, block=True, aliases={"recommend", "推荐铺面", "推荐谱面"})
+recommend = osu_command("推荐", aliases={"j", "rec", "recommend", "推荐铺面", "推荐谱面"})
 
 
 @recommend.handle(parameterless=[split_msg()])

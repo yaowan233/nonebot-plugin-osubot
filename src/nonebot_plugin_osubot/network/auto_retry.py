@@ -74,7 +74,7 @@ class RetryPolicy:
 
     def _response_delay(self, response: httpx.Response, attempt: int) -> float:
         if response.status_code == 429:
-            retry_after = self._parse_retry_after(response.headers.get("Retry-After", ""))
+            retry_after = self.parse_retry_after(response.headers.get("Retry-After", ""))
             if retry_after is not None:
                 return retry_after
         return self._backoff(attempt)
@@ -85,7 +85,7 @@ class RetryPolicy:
         return min(self._max_delay, base + max(0.0, jitter))
 
     @staticmethod
-    def _parse_retry_after(value: str) -> float | None:
+    def parse_retry_after(value: str) -> float | None:
         value = value.strip()
         if not value:
             return None

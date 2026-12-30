@@ -137,16 +137,18 @@ class OsuApiScheduler:
         item = _QueuedRequest(operation, loop.create_future(), actual_priority)
         queue = self._queue(actual_priority)
 
-        if actual_priority is RequestPriority.BACKGROUND:
-            try:
-                queue.put_nowait(item)
-            except asyncio.QueueFull as error:
+        try:
+            queue.put_nowait(item)
+        except asyncio.QueueFull as error:
+            if actual_priority is RequestPriority.BACKGROUND:
                 raise ApiQueueFull("osu! API background queue is full") from error
-        else:
             try:
                 await asyncio.wait_for(queue.put(item), timeout=self._queue_wait_timeout)
-            except TimeoutError as error:
-                raise ApiQueueFull("osu! API foreground queue is full") from error
+            except asyncio.TimeoutError as timeout:
+                raise ApiQueueFull("osu! API foreground queue is full") from timeout
+            except asyncio.CancelledError:
+                item.future.cancel()
+                raise
 
         return await item.future
 
@@ -204,8 +206,16 @@ class OsuApiScheduler:
                 if item.future.cancelled():
                     continue
                 self._in_flight += 1
+                operation = asyncio.create_task(self._execute(item.operation, gate))
                 try:
-                    response = await self._execute(item.operation, gate)
+                    # A caller can expire while waiting for the rate gate, HTTP, or a retry.
+                    # Keep cancellation of one operation separate from shutdown of this worker.
+                    await asyncio.wait((operation, item.future), return_when=asyncio.FIRST_COMPLETED)
+                    if item.future.cancelled():
+                        continue
+                    if operation.cancelled():
+                        raise httpx.RequestError("osu! API operation was cancelled upstream")
+                    response = operation.result()
                 except asyncio.CancelledError:
                     item.future.cancel()
                     raise
@@ -219,6 +229,9 @@ class OsuApiScheduler:
                         item.future.set_result(response)
                 finally:
                     self._in_flight -= 1
+                    if not operation.done():
+                        operation.cancel()
+                    await asyncio.gather(operation, return_exceptions=True)
             finally:
                 queue.task_done()
 

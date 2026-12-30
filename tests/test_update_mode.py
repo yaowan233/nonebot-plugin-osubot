@@ -168,7 +168,7 @@ async def test_update_mode_supports_ppysb_special_mode(app: App):
 
     session = make_mock_session()
     session.scalar.return_value = make_mock_user(osu_mode=0)
-    event = fake_group_message_event_v11(message=Message("/mode:4 &sb"))
+    event = fake_group_message_event_v11(message=Message("/mode :4 &sb"))
 
     with patch_session(MODULE, session):
         async with app.test_matcher(update_mode) as ctx:

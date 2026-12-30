@@ -111,6 +111,15 @@ async def test_replay_adapter_rejects_ambiguous_sources(sources):
         await render_replay_with_core(**sources)
 
 
+def test_replay_summary_includes_approximation_warnings():
+    from nonebot_plugin_osubot.draw.replay import ReplayPreview, replay_summary
+
+    preview = ReplayPreview(Path("preview.png"), {"approximation-warnings": ["缺少帧数据", "使用估算值"]}, {})
+    summary = replay_summary(preview)
+    assert "⚠ 简化回放：缺少帧数据" in summary
+    assert "⚠ 简化回放：使用估算值" in summary
+
+
 def test_replay_summary_separates_calculated_and_recorded_results():
     from nonebot_plugin_osubot.draw.replay import ReplayPreview, replay_summary
 
@@ -300,7 +309,12 @@ async def test_replay_handler_sends_analysis_without_binding(monkeypatch, tmp_pa
     message.finish.assert_awaited_once_with(reply_to=True)
 
 
-async def test_replay_handler_uses_bound_user_and_mode(monkeypatch, tmp_path):
+@pytest.mark.parametrize(
+    ("command", "expected_bid"), [("recent +fail", None), ("best", "456"), ("bid=789 best", "789")]
+)
+async def test_replay_handler_uses_bound_user_and_mode(monkeypatch, tmp_path, command, expected_bid):
+    from fake import fake_group_message_event_v11
+    from nonebot_plugin_osubot.matcher.map_context import remember_map, get_last_map_id
     from nonebot_plugin_osubot.matcher import replay
     from nonebot_plugin_osubot.draw.replay import ReplayPreview
 
@@ -315,15 +329,19 @@ async def test_replay_handler_uses_bound_user_and_mode(monkeypatch, tmp_path):
     monkeypatch.setattr(replay.UniMessage, "text", MagicMock(return_value=message))
     monkeypatch.setattr(replay.UniMessage, "image", MagicMock())
 
-    await replay._replay(MagicMock(), Message("recent +fail"))
+    first = fake_group_message_event_v11(user_id=1)
+    remember_map(first, 456)
+    await replay._replay(fake_group_message_event_v11(user_id=2), Message(command))
 
     assert renderer.call_args.kwargs["user"] == "2"
     assert renderer.call_args.kwargs["mode"] == "mania"
-    assert renderer.call_args.kwargs["score_select"] == "recent"
-    assert renderer.call_args.kwargs["include_fails"] is True
+    assert renderer.call_args.kwargs["bid"] == expected_bid
+    assert renderer.call_args.kwargs["score_select"] == ("best" if expected_bid else "recent")
+    assert renderer.call_args.kwargs["include_fails"] == (expected_bid is None)
+    assert get_last_map_id(first) == (expected_bid or "456")
 
 
-@pytest.mark.parametrize("command", ["/ra", "/replay", "/回放", "/回放分析", "/ra:m recent +fail +png"])
+@pytest.mark.parametrize("command", ["/ra", "/replay", "/回放", "/回放分析", "/ra :m recent +fail +png"])
 async def test_replay_commands_are_registered_and_dispatched(app, monkeypatch, command):
     import nonebot
     from nonebot.adapters.onebot.v11 import Adapter, Bot, MessageSegment

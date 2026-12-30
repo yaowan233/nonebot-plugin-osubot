@@ -110,7 +110,7 @@ async def test_pending_authorization_raises_timeout(after_nonebot_init: None):
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("command", "expected_start", "expected_end"),
-    [("/friend", 1, 50), ("/friend 11-75", 11, 60)],
+    [("/friend", 1, 50), ("/friend 11-75", 11, 60), ("/f", 1, 20), ("/f 11-75", 11, 75)],
 )
 async def test_friend_list_render_is_limited(
     app: App,
@@ -154,7 +154,7 @@ async def test_friend_list_render_is_limited(
     assert payload["total"] == 75
     assert payload["start"] == expected_start
     assert payload["end"] == expected_end
-    assert len(payload["friends"]) == 50
+    assert len(payload["friends"]) == expected_end - expected_start + 1
 
 
 def test_sort_suffixes_apply_to_every_field(after_nonebot_init: None):

@@ -1,11 +1,14 @@
 import asyncio
 import datetime
+import math
 from collections import defaultdict
 from io import BytesIO
 from pathlib import Path
 from typing import Any
 
-from ..api import get_server, get_users
+from nonebot import logger
+
+from ..api import get_server, get_user_info_data, get_users
 from ..file import ensure_osu_file
 from ..pp import cal_pp
 from .bpa_svg import render_bpa_svg
@@ -233,9 +236,32 @@ async def _resolve_stars(score_ls: list, source: str) -> list[float]:
     return out
 
 
-async def build_bpa_data(score_ls: list, source: str) -> dict:
-    """从已预处理的 score_ls 构建 bpa 图表所需的全部数据。"""
-    pp_ls = [round(_num(i.pp), 0) for i in score_ls]
+async def _profile_pp(user_id: int | str | None, mode: str | None, source: str) -> float | None:
+    if not user_id or not mode:
+        return None
+    try:
+        user = await asyncio.wait_for(get_user_info_data(user_id, mode, source, update_snapshot=False), timeout=3)
+        pp = user.statistics.pp if user.statistics else None
+        return pp if pp is not None and math.isfinite(pp) else None
+    except Exception as error:
+        logger.debug(f"BP 分析未能读取 {source} 玩家 {user_id} 的 {mode} 主页 PP: {error}")
+        return None
+
+
+async def build_bpa_data(
+    score_ls: list, source: str, *, user_id: int | str | None = None, mode: str | None = None
+) -> dict:
+    """主页总 PP 和本次最佳成绩的加权值各自取数，成绩列表可能仅覆盖部分 BP。"""
+    data, profile_pp = await asyncio.gather(
+        _analyze_bps(score_ls, source),
+        _profile_pp(user_id, mode, source),
+    )
+    data["stats"]["profile_pp"] = profile_pp
+    return data
+
+
+async def _analyze_bps(score_ls: list, source: str) -> dict:
+    pp_ls = [_num(i.pp) for i in score_ls]
 
     # 并发解析 mod 后的真实星数
     stars_ls = await _resolve_stars(score_ls, source)
@@ -301,8 +327,8 @@ async def build_bpa_data(score_ls: list, source: str) -> dict:
             date_ls.append(str(ended_at)[:10])
 
     bp_count = len(score_ls)
-    weighted_pp = sum(_num(i.pp) * 0.95**num for num, i in enumerate(score_ls))
-    total_pp = sum(_num(i.pp) for i in score_ls)
+    weighted_pp = sum(pp * 0.95**index for index, pp in enumerate(pp_ls))
+    total_pp = sum(pp_ls)
     accs = [round(_num(i.accuracy), 2) for i in score_ls if getattr(i, "accuracy", None) is not None]
     valid_stars = [s for s in stars_ls if s > 0]
     bpm_ls = [
@@ -316,8 +342,8 @@ async def build_bpa_data(score_ls: list, source: str) -> dict:
     top_mod = mod_pp_data[0]["name"] if mod_pp_data else "-"
     top_mapper = mapper_pp_data[0]["name"] if mapper_pp_data else "-"
     stats = {
-        "weighted_pp": round(weighted_pp, 1),
-        "total_pp": round(total_pp, 1),
+        "weighted_pp": round(weighted_pp, 2),
+        "total_pp": round(total_pp, 2),
         "bp_count": bp_count,
         "avg_acc": round(avg_acc, 2),
         "avg_stars": round(avg_stars, 2),

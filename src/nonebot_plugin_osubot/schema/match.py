@@ -1,4 +1,5 @@
 from typing import Optional
+from datetime import datetime
 
 from pydantic import Field
 
@@ -19,6 +20,19 @@ from .user import User
 from .score import Score
 from .basemodel import Base
 from .beatmap import BeatmapCompact
+
+
+def parse_match_times(match: dict) -> tuple[datetime, datetime | None]:
+    """解析比赛起止时间，保留接口返回的时区偏移。"""
+
+    def parse(value: str) -> datetime:
+        # Python 3.10 的 fromisoformat 不支持 UTC 后缀 Z。
+        if value.endswith("Z"):
+            value = value[:-1] + "+00:00"
+        return datetime.fromisoformat(value)
+
+    end = match.get("end_time")
+    return parse(match["start_time"]), parse(end) if end else None
 
 
 def normalize_mods(value) -> list[str]:

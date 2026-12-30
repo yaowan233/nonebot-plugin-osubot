@@ -409,6 +409,48 @@ async def test_guess_chart_all_songs_guessed(app: App):
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize(("game_type", "name"), [("audio", "音频"), ("pic", "图片"), ("chart", "谱面")])
+async def test_group_can_request_hint_and_answer_on_another_bot(monkeypatch, tmp_path, game_type, name):
+    from io import BytesIO
+
+    import nonebot
+    from PIL import Image
+    from nonebot.message import handle_event
+    from nonebot_plugin_osubot.matcher import guess
+
+    async def send(text, bot_id, group=10):
+        event = fake_group_message_event_v11(self_id=bot_id, group_id=group, message=Message(text))
+        await handle_event(Bot(nonebot.get_adapter(OnebotV11Adapter), str(bot_id)), event)
+
+    song = make_mock_score()
+    song.beatmap.mode = 0
+    output = tmp_path / "preview.gif"
+    output.write_bytes(b"GIF89a")
+    hint = AsyncMock()
+    monkeypatch.setattr(Bot, "call_api", AsyncMock(return_value={"message_id": 1}))
+    monkeypatch.setattr(guess, "map_path", tmp_path)
+    monkeypatch.setattr(guess, "select_score_from_user", AsyncMock(return_value=(song, "player")))
+    monkeypatch.setattr(guess, "handle_hint_generic", hint)
+    monkeypatch.setattr(guess, "set_timeout_generic", MagicMock())
+    monkeypatch.setattr(guess, "get_bg", AsyncMock(return_value=Image.new("RGB", (20, 20))))
+    monkeypatch.setattr(guess, "safe_async_get", AsyncMock(return_value=BytesIO(b"audio")))
+    monkeypatch.setattr(guess, "render_with_core", AsyncMock(return_value=output))
+    with (
+        patch_session(UTILS_MODULE, make_bound_utils_session()),
+        patch_session(MODULE, make_binded_id_session(["12345678"])),
+    ):
+        await send(f"/{name}猜歌", 1)
+    games = guess.game_manager.games[game_type]
+    assert len(games) == 1
+    await send(f"/{name}提示", 2, group=11)
+    hint.assert_not_awaited()
+    await send(f"/{name}提示", 2)
+    hint.assert_awaited_once()
+    await send(song.beatmapset.title, 2)
+    assert not games
+    assert "恭喜" in repr(Bot.call_api.await_args)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode", [0, 1, 2, 3])
 @pytest.mark.parametrize(

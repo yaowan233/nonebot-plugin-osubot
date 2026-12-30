@@ -63,9 +63,13 @@ def text(
     anchor: str = "start",
     weight: int = 400,
     opacity: float = 1,
+    role: str = "",
+    font_kind: str | None = None,
 ) -> str:
+    role_attr = f' data-role="{escape_text(role)}"' if role else ""
+    font_attr = f' data-font="{escape_text(font_kind)}"' if font_kind else ""
     return (
-        f'<text x="{x}" y="{y}" font-family="{FONT_FAMILY}" font-size="{size}" '
+        f'<text{role_attr}{font_attr} x="{x}" y="{y}" font-family="{FONT_FAMILY}" font-size="{size}" '
         f'font-weight="{weight}" text-anchor="{anchor}" fill="{fill}" opacity="{opacity}">'
         f"{escape_text(value)}</text>"
     )
@@ -79,7 +83,7 @@ def fitted_text(
     max_width: float,
     **kwargs,
 ) -> str:
-    return text(x, y, truncate_text(value, max_width, size), size, **kwargs)
+    return text(x, y, truncate_text(value, max_width, size, font_kind=kwargs.get("font_kind")), size, **kwargs)
 
 
 def gradient_text(
@@ -89,14 +93,32 @@ def gradient_text(
     size: int,
     start: str,
     end: str,
-    *,
+    *rest: str,
+    mid: str | None = None,
     anchor: str = "start",
     weight: int = 400,
+    font_kind: str | None = None,
 ) -> str:
+    font_attr = f' data-font="{escape_text(font_kind)}"' if font_kind else ""
+    colours = (start, mid, end, *rest) if mid else (start, end, *rest)
+    stops_attr = f' data-gradient-stops="{escape_text(" ".join(colours))}"' if len(colours) > 2 else ""
     return (
-        f'<text x="{x}" y="{y}" font-family="{FONT_FAMILY}" font-size="{size}" font-weight="{weight}" '
-        f'text-anchor="{anchor}" fill="{start}" data-gradient-start="{start}" data-gradient-end="{end}">'
+        f'<text{font_attr} x="{x}" y="{y}" font-family="{FONT_FAMILY}" font-size="{size}" font-weight="{weight}" '
+        f'text-anchor="{anchor}" fill="{start}" data-gradient-start="{start}" data-gradient-end="{colours[-1]}"{stops_attr}>'
         f"{escape_text(value)}</text>"
+    )
+
+
+def grade_letters(rank: str, cx: float, cy: float, height: float, fill: str) -> str:
+    """Centre the osu! grade glyphs, including the visible H on profile counters."""
+    path = _DOUBLE_S_PATH if rank in {"XH", "X"} else _A_PATH if rank == "A" else _S_PATH
+    hidden = rank in {"XH", "SH"}
+    centre = 21.1 if rank == "XH" else 21.0 if hidden else 16.0
+    h_start = 28 if rank == "XH" else 23
+    suffix = f'<path d="M{h_start} 3.3h1.8v3.5h5.7V3.3h1.8v8.8h-1.8V8.6h-5.7v3.5H{h_start}z"/>' if hidden else ""
+    return (
+        f'<g transform="translate({cx} {cy}) scale({height / 8.8}) translate({-centre} -7.7)" fill="{fill}">'
+        f'<path d="{path}"/>{suffix}</g>'
     )
 
 
